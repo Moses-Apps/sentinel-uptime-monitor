@@ -1,12 +1,14 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "Sentinel — OIDC Uptime Monitor API",
+    "title": "Sentinel \u2014 OIDC Uptime Monitor API",
     "version": "1.0.0",
     "description": "Base REST API for Sentinel, an OIDC-integrated uptime monitor. Profiles CRUD + select and the Overview traffic light are implemented; endpoints, checks, notifications, and actions are documented stubs (501 / empty array) that downstream lanes fill in place. Every route except /health requires an authenticated OIDC session (BFF pattern via the vendored oidcauth middleware)."
   },
   "servers": [
-    { "url": "/api/v1" }
+    {
+      "url": "/api/v1"
+    }
   ],
   "paths": {
     "/public-info": {
@@ -16,7 +18,13 @@
         "responses": {
           "200": {
             "description": "App metadata",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PublicInfo" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicInfo"
+                }
+              }
+            }
           }
         }
       }
@@ -26,8 +34,19 @@
         "operationId": "getMe",
         "summary": "Return the authenticated identity",
         "responses": {
-          "200": { "description": "The authenticated identity", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Identity" } } } },
-          "401": { "description": "Not authenticated" }
+          "200": {
+            "description": "The authenticated identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Identity"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          }
         }
       }
     },
@@ -37,9 +56,31 @@
         "summary": "Overview traffic light for the caller's selected profiles",
         "description": "Aggregates the open outages across the endpoints of the SELECTED profiles into one light: green (all up), yellow (any active outage < 5 min), red (any active outage >= 5 min).",
         "responses": {
-          "200": { "description": "Aggregated status", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Status" } } } },
-          "401": { "description": "Not authenticated" }
-        }
+          "200": {
+            "description": "Aggregated status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          }
+        },
+        "parameters": [
+          {
+            "name": "profile_ids",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Comma-separated profile ids to aggregate. When omitted, the caller's selected profiles are used."
+          }
+        ]
       }
     },
     "/profiles": {
@@ -47,81 +88,487 @@
         "operationId": "listProfiles",
         "summary": "List the caller's notification profiles",
         "responses": {
-          "200": { "description": "Profile list", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Profile" } } } } },
-          "401": { "description": "Not authenticated" }
+          "200": {
+            "description": "Profile list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Profile"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          }
         }
       },
       "post": {
         "operationId": "createProfile",
         "summary": "Create a notification profile",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProfileInput" } } } },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileInput"
+              }
+            }
+          }
+        },
         "responses": {
-          "201": { "description": "Created profile", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Profile" } } } },
-          "400": { "description": "Validation error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "401": { "description": "Not authenticated" }
+          "201": {
+            "description": "Created profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          }
         }
       }
     },
     "/profiles/{id}": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
       "get": {
         "operationId": "getProfile",
         "summary": "Fetch one profile",
         "responses": {
-          "200": { "description": "Profile", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Profile" } } } },
-          "404": { "description": "Not found" }
+          "200": {
+            "description": "Profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found"
+          }
         }
       },
       "put": {
         "operationId": "updateProfile",
         "summary": "Rename / re-describe / re-color a profile",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProfileInput" } } } },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileInput"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": { "description": "Updated profile", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Profile" } } } },
-          "404": { "description": "Not found" }
+          "200": {
+            "description": "Updated profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found"
+          }
         }
       },
       "delete": {
         "operationId": "deleteProfile",
         "summary": "Delete a profile (cascades to its endpoints/notifications/actions)",
-        "responses": { "204": { "description": "Deleted" }, "404": { "description": "Not found" } }
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
       }
     },
     "/profiles/{id}/select": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
       "post": {
         "operationId": "selectProfile",
         "summary": "Toggle a profile's is_selected flag",
         "responses": {
-          "200": { "description": "Updated profile", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Profile" } } } },
-          "404": { "description": "Not found" }
+          "200": {
+            "description": "Updated profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found"
+          }
         }
       }
     },
     "/profiles/{id}/endpoints": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "get": { "operationId": "listEndpoints", "summary": "List a profile's endpoints (Lane B stub — returns [])", "responses": { "200": { "description": "Endpoint list" } } },
-      "post": { "operationId": "createEndpoint", "summary": "Create an endpoint (Lane B stub — 501)", "responses": { "501": { "description": "Not implemented", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } } } }
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listEndpoints",
+        "summary": "List a profile's endpoints",
+        "responses": {
+          "200": {
+            "description": "Endpoint list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Endpoint"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Profile not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createEndpoint",
+        "summary": "Create a public endpoint under a profile",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EndpointInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Endpoint"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Profile not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "/endpoints/{id}": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "get": { "operationId": "getEndpoint", "summary": "Fetch an endpoint (Lane B stub — 501)", "responses": { "501": { "description": "Not implemented" } } },
-      "put": { "operationId": "updateEndpoint", "summary": "Update an endpoint (Lane B stub — 501)", "responses": { "501": { "description": "Not implemented" } } },
-      "delete": { "operationId": "deleteEndpoint", "summary": "Delete an endpoint (Lane B stub — 501)", "responses": { "501": { "description": "Not implemented" } } }
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getEndpoint",
+        "summary": "Fetch an endpoint",
+        "responses": {
+          "200": {
+            "description": "Endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Endpoint"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "updateEndpoint",
+        "summary": "Update an endpoint",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EndpointInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Endpoint"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteEndpoint",
+        "summary": "Delete an endpoint (cascades to checks and outages)",
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "/endpoints/{id}/checks": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "get": { "operationId": "listChecks", "summary": "List an endpoint's check series (Lane B stub — returns [])", "responses": { "200": { "description": "Check list" } } }
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listChecks",
+        "summary": "List an endpoint's check series (newest first)",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "Only checks at/after this RFC3339 timestamp."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 200,
+              "maximum": 1000
+            },
+            "description": "Maximum rows to return."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Check list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Check"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "/profiles/{id}/notifications": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "get": { "operationId": "listNotifications", "summary": "List a profile's notification designs (Lane C stub — returns [])", "responses": { "200": { "description": "Notification design list" } } },
-      "post": { "operationId": "createNotification", "summary": "Create a notification design (Lane C stub — 501)", "responses": { "501": { "description": "Not implemented" } } }
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listNotifications",
+        "summary": "List a profile's notification designs (Lane C stub \u2014 returns [])",
+        "responses": {
+          "200": {
+            "description": "Notification design list"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createNotification",
+        "summary": "Create a notification design (Lane C stub \u2014 501)",
+        "responses": {
+          "501": {
+            "description": "Not implemented"
+          }
+        }
+      }
     },
     "/profiles/{id}/actions": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "get": { "operationId": "listActions", "summary": "List a profile's platform actions (Lane D stub — returns [])", "responses": { "200": { "description": "Platform action list" } } },
-      "post": { "operationId": "createAction", "summary": "Create a platform action (Lane D stub — 501)", "responses": { "501": { "description": "Not implemented" } } }
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listActions",
+        "summary": "List a profile's platform actions (Lane D stub \u2014 returns [])",
+        "responses": {
+          "200": {
+            "description": "Platform action list"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createAction",
+        "summary": "Create a platform action (Lane D stub \u2014 501)",
+        "responses": {
+          "501": {
+            "description": "Not implemented"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -129,60 +576,351 @@
       "PublicInfo": {
         "type": "object",
         "properties": {
-          "app": { "type": "string" },
-          "oidc_enabled": { "type": "boolean" },
-          "known_roles": { "type": "array", "items": { "type": "string" } }
+          "app": {
+            "type": "string"
+          },
+          "oidc_enabled": {
+            "type": "boolean"
+          },
+          "known_roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         }
       },
       "Identity": {
         "type": "object",
         "properties": {
-          "authenticated": { "type": "boolean" },
-          "source": { "type": "string", "enum": ["session", "moses-headers", ""] },
-          "subject": { "type": "string" },
-          "email": { "type": "string" },
-          "name": { "type": "string" },
-          "username": { "type": "string" },
-          "roles": { "type": "array", "items": { "type": "string" } },
-          "is_app_admin": { "type": "boolean" }
+          "authenticated": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "session",
+              "moses-headers",
+              ""
+            ]
+          },
+          "subject": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "is_app_admin": {
+            "type": "boolean"
+          }
         }
       },
       "Profile": {
         "type": "object",
         "properties": {
-          "id": { "type": "string", "format": "uuid" },
-          "name": { "type": "string" },
-          "description": { "type": "string" },
-          "color": { "type": "string", "description": "Hex color used as the profile's accent in the UI." },
-          "is_selected": { "type": "boolean", "description": "Whether this profile contributes to the Overview traffic light." },
-          "created_at": { "type": "string", "format": "date-time" },
-          "updated_at": { "type": "string", "format": "date-time" }
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string",
+            "description": "Hex color used as the profile's accent in the UI."
+          },
+          "is_selected": {
+            "type": "boolean",
+            "description": "Whether this profile contributes to the Overview traffic light."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
         }
       },
       "ProfileInput": {
         "type": "object",
-        "required": ["name"],
+        "required": [
+          "name"
+        ],
         "properties": {
-          "name": { "type": "string" },
-          "description": { "type": "string" },
-          "color": { "type": "string" }
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          }
         }
       },
       "Status": {
         "type": "object",
         "properties": {
-          "light": { "type": "string", "enum": ["green", "yellow", "red"] },
-          "selected_profiles": { "type": "integer" },
-          "total_endpoints": { "type": "integer" },
-          "open_outages": { "type": "integer" },
-          "evaluated_at": { "type": "string", "format": "date-time" }
+          "light": {
+            "type": "string",
+            "enum": [
+              "green",
+              "yellow",
+              "red"
+            ]
+          },
+          "selected_profiles": {
+            "type": "integer"
+          },
+          "total_endpoints": {
+            "type": "integer"
+          },
+          "open_outages": {
+            "type": "integer"
+          },
+          "evaluated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "profiles": {
+            "type": "array",
+            "description": "Per-profile breakdown for the drill-down UI.",
+            "items": {
+              "$ref": "#/components/schemas/ProfileStatus"
+            }
+          }
         }
       },
       "Error": {
         "type": "object",
         "properties": {
-          "error": { "type": "string" },
-          "owner": { "type": "string", "description": "For 501 stubs: the lane that will implement the route." }
+          "error": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string",
+            "description": "For 501 stubs: the lane that will implement the route."
+          }
+        }
+      },
+      "ProfileStatus": {
+        "type": "object",
+        "properties": {
+          "profile_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "green",
+              "yellow",
+              "red"
+            ]
+          },
+          "endpoints": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EndpointStatus"
+            }
+          }
+        }
+      },
+      "EndpointStatus": {
+        "type": "object",
+        "properties": {
+          "endpoint_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "green",
+              "yellow",
+              "red"
+            ]
+          },
+          "outage_started_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "Start of the open outage when down; null when up."
+          }
+        }
+      },
+      "Endpoint": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "profile_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "public",
+              "private"
+            ]
+          },
+          "url": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "expected_status_codes": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "expected_body_regex": {
+            "type": "string",
+            "description": "Optional RE2 pattern the body must match; empty = not checked."
+          },
+          "interval_seconds": {
+            "type": "integer"
+          },
+          "timeout_seconds": {
+            "type": "integer"
+          },
+          "request_headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "is_enabled": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "EndpointInput": {
+        "type": "object",
+        "required": [
+          "name",
+          "url"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "description": "Must start with http:// or https://."
+          },
+          "method": {
+            "type": "string",
+            "default": "GET"
+          },
+          "expected_status_codes": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "default": [
+              200
+            ]
+          },
+          "expected_body_regex": {
+            "type": "string"
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "default": 60,
+            "minimum": 5,
+            "maximum": 86400
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "default": 10,
+            "minimum": 1,
+            "maximum": 120
+          },
+          "request_headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "is_enabled": {
+            "type": "boolean",
+            "default": true
+          }
+        }
+      },
+      "Check": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "endpoint_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "up",
+              "down"
+            ]
+          },
+          "status_code": {
+            "type": "integer",
+            "nullable": true
+          },
+          "latency_ms": {
+            "type": "integer",
+            "nullable": true
+          },
+          "error": {
+            "type": "string"
+          }
         }
       }
     }

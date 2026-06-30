@@ -86,17 +86,18 @@ func TestBuildMux_StatusRequiresAuth(t *testing.T) {
 	}
 }
 
-// A stubbed downstream-lane route is registered and returns 501 with the
-// stable not_implemented shape naming the owning lane.
-func TestBuildMux_EndpointsCreateStub(t *testing.T) {
+// The endpoints-create route is now the real Lane B handler: it is registered
+// and PROTECTED, so an unauthenticated caller is rejected with 401 before any
+// DB access (no longer a 501 stub).
+func TestBuildMux_EndpointsCreateProtected(t *testing.T) {
 	mux := buildMux("/apps/t/s", true, nil, nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/apps/t/s/api/v1/profiles/abc/endpoints", nil))
-	if rec.Code != 501 {
-		t.Errorf("endpoints create stub status = %d, want 501", rec.Code)
+	if rec.Code != 401 {
+		t.Errorf("endpoints create (no identity) status = %d, want 401", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "not_implemented") {
-		t.Errorf("stub body = %q, want not_implemented", rec.Body.String())
+	if !strings.Contains(rec.Body.String(), "unauthenticated") {
+		t.Errorf("body = %q, want unauthenticated", rec.Body.String())
 	}
 }
 
