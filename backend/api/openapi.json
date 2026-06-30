@@ -90,6 +90,68 @@
         },
         "type": "object"
       },
+      "CredentialInput": {
+        "description": "Set/rotate body for a private endpoint. The password is write-only: it is encrypted at rest and never returned by any endpoint.",
+        "properties": {
+          "keycloak_client_id": {
+            "description": "Public Keycloak client id used for the password grant.",
+            "type": "string"
+          },
+          "keycloak_issuer": {
+            "description": "Issuer URL of the endpoint's Keycloak realm.",
+            "format": "uri",
+            "type": "string"
+          },
+          "password": {
+            "description": "Write-only. Encrypted with AES-256-GCM at rest; never returned.",
+            "format": "password",
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "keycloak_issuer",
+          "keycloak_client_id",
+          "username",
+          "password"
+        ],
+        "type": "object"
+      },
+      "CredentialView": {
+        "description": "Credential metadata. Deliberately has NO field that could carry the secret (plaintext or ciphertext).",
+        "properties": {
+          "auth_type": {
+            "enum": [
+              "keycloak_password"
+            ],
+            "type": "string"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "has_secret": {
+            "description": "Whether an encrypted password is stored.",
+            "type": "boolean"
+          },
+          "keycloak_client_id": {
+            "type": "string"
+          },
+          "keycloak_issuer": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Endpoint": {
         "properties": {
           "created_at": {
@@ -1153,6 +1215,110 @@
           }
         }
       ]
+    },
+    "/endpoints/{id}/credentials": {
+      "delete": {
+        "operationId": "deleteEndpointCredentials",
+        "responses": {
+          "204": {
+            "description": "Credentials removed; endpoint reverted to public"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found"
+          }
+        },
+        "summary": "Remove a private endpoint's credentials"
+      },
+      "get": {
+        "operationId": "getEndpointCredentials",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialView"
+                }
+              }
+            },
+            "description": "Credential metadata (never includes the secret)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found"
+          }
+        },
+        "summary": "Get a private endpoint's credential metadata (secret never returned)"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "setEndpointCredentials",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialView"
+                }
+              }
+            },
+            "description": "Credentials stored (password encrypted at rest); endpoint promoted to private"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Validation error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Encryption key unavailable"
+          }
+        },
+        "summary": "Set or rotate a private endpoint's Keycloak credentials (write-only password)"
+      }
     },
     "/me": {
       "get": {

@@ -137,6 +137,53 @@ Lane B uses it to seal a private endpoint's Keycloak password before writing
 the row, and to open it when minting a token. The backend validates the key at
 startup (fatal on a deployed pod when missing).
 
+### Private-endpoint probing (Keycloak login) — SENT-3
+
+A **private** endpoint sits behind an external Keycloak-protected site. Register
+it by creating an endpoint and then setting its credentials:
+
+```
+PUT /api/v1/endpoints/{id}/credentials
+{ "keycloak_issuer": "...", "keycloak_client_id": "...",
+  "username": "...", "password": "..." }
+```
+
+The password is **write-only**: it is sealed with AES-256-GCM before it touches
+the database and is never returned (not plaintext, not ciphertext). `GET` on the
+same path returns metadata only (`has_secret`, issuer, client, username).
+Setting credentials promotes the endpoint to `kind = private`; rotating them
+re-seals the password and clears the cached token so the next probe logs in
+afresh. `DELETE` removes the credentials and reverts the endpoint to `public`.
+
+At probe time the scheduler (`backend/internal/engine`):
+
+1. Resolves a bearer token — reusing the cached one in
+   `endpoint_credentials.token_cache` while it is still valid (cached for
+   `expires_in` minus a 30s skew), otherwise minting a fresh one.
+2. Mints via the **Resource Owner Password Credentials (ROPC) grant**:
+   `grant_type=password` with `client_id` + `username` + the decrypted password.
+   The Keycloak client must be public (no secret) and have *Direct access
+   grants* enabled.
+3. Probes the protected URL with `Authorization: Bearer <token>` through the
+   **exact same** check/outage/traffic-light path as a public endpoint — `up`
+   still requires an `expected_status_codes` match on the authenticated
+   response.
+
+**Form-login fallback & limitation.** If the client has *Direct access grants*
+disabled, Keycloak rejects the password grant (`unauthorized_client`). Sentinel
+then attempts a best-effort browser-style form login (authorization-code flow),
+driving the Keycloak login form with a cookie jar and exchanging the resulting
+code. This requires a `redirect_uri` that is whitelisted on the client; Sentinel
+uses the issuer's origin. When that is not whitelisted the fallback cannot
+complete and the check is marked **down** with a clear, non-secret reason — the
+operator should enable direct access grants on the client for reliable
+monitoring.
+
+**Secret hygiene.** Passwords and tokens are never logged and never placed into
+errors. Auth failures surface as a `down` check whose `error` carries only
+Keycloak's own non-secret `error` / `error_description` (e.g. `authentication
+failed: invalid_grant: Invalid user credentials`).
+
 ---
 
 ## API contract
@@ -161,6 +208,20 @@ encode. Errors use a stable `{"error": "<code>"}` envelope; 501 stubs add
 | `PUT` | `/api/v1/profiles/{id}` | Rename / re-describe / re-color. |
 | `DELETE` | `/api/v1/profiles/{id}` | Delete (cascades). |
 | `POST` | `/api/v1/profiles/{id}/select` | Toggle `is_selected`. |
+
+### Endpoints & private credentials (SENT-2 / SENT-3, Lane B)
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET`/`POST` | `/api/v1/profiles/{id}/endpoints` | List / create endpoints. |
+| `GET`/`PUT`/`DELETE` | `/api/v1/endpoints/{id}` | Fetch / update / delete one endpoint. |
+| `GET` | `/api/v1/endpoints/{id}/checks` | The endpoint's check series (newest first). |
+| `GET` | `/api/v1/endpoints/{id}/credentials` | Credential metadata (secret never returned). |
+| `PUT` | `/api/v1/endpoints/{id}/credentials` | Set/rotate Keycloak credentials (write-only password); promotes to `private`. |
+| `DELETE` | `/api/v1/endpoints/{id}/credentials` | Remove credentials; reverts to `public`. |
+
+See *Private-endpoint probing (Keycloak login)* above for the auth flow and its
+documented form-login limitation.
 
 ### Custom notifications (SENT-4, Lane C)
 
