@@ -18,9 +18,13 @@ import (
 // and, by default, Secure.
 const SessionCookieName = "moses_app_session"
 
-// stateCookieName is a short-lived cookie that carries the OIDC `state`
-// nonce and the PKCE verifier across the authorize redirect. It is
-// cleared by the callback handler.
+// stateCookieName is the prefix for the short-lived cookies that carry an
+// OIDC `state` nonce and PKCE verifier across the authorize redirect. Each
+// in-flight authorization request gets its OWN cookie, named
+// stateCookieName[_<appSuffix>]_<state>, so concurrent flows (e.g. several
+// silent-SSO probes fired on page load) do NOT overwrite one another. Each
+// callback reads back the cookie keyed by ITS OWN state and is cleared
+// independently. See stateCookieNameFor.
 const stateCookieName = "moses_app_oidc_state"
 
 // SameSite=Lax is the chosen value for the session cookie.
@@ -185,8 +189,18 @@ type handshakeState struct {
 	Prompt       string `json:"p"` // "none" for the silent-SSO attempt
 }
 
-// setStateCookie writes the short-lived (10 min) handshake cookie. It is
-// also Lax so it survives the top-level redirect back from Keycloak.
+// stateCookieNameFor returns the per-state handshake cookie name. Keying the
+// cookie by the (server-generated, random) `state` value lets multiple
+// authorization requests be in flight at once without clobbering each other —
+// the fix for the concurrent silent-SSO 400 race. The base name is still
+// app-namespaced via cfg.stateCookieName() so co-tenant apps on a shared host
+// stay isolated.
+func stateCookieNameFor(cfg Config, state string) string {
+	return cfg.stateCookieName() + "_" + state
+}
+
+// setStateCookie writes the short-lived (10 min) handshake cookie for hs.State.
+// It is also Lax so it survives the top-level redirect back from Keycloak.
 func setStateCookie(w http.ResponseWriter, cfg Config, hs *handshakeState) error {
 	payload, err := json.Marshal(hs)
 	if err != nil {
@@ -197,7 +211,7 @@ func setStateCookie(w http.ResponseWriter, cfg Config, hs *handshakeState) error
 	signed := base64.RawURLEncoding.EncodeToString(payload) + "." +
 		base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	http.SetCookie(w, &http.Cookie{
-		Name:     cfg.stateCookieName(),
+		Name:     stateCookieNameFor(cfg, hs.State),
 		Value:    signed,
 		Path:     cookiePath(cfg.BasePath),
 		HttpOnly: true,
@@ -208,9 +222,11 @@ func setStateCookie(w http.ResponseWriter, cfg Config, hs *handshakeState) error
 	return nil
 }
 
-// readStateCookie verifies and decodes the handshake cookie.
-func readStateCookie(r *http.Request, cfg Config) (*handshakeState, error) {
-	c, err := r.Cookie(cfg.stateCookieName())
+// readStateCookie verifies and decodes the handshake cookie for the given
+// `state`. Returns an error when no cookie matches that state (unknown,
+// expired, replayed, or already consumed) or when the signature fails.
+func readStateCookie(r *http.Request, cfg Config, state string) (*handshakeState, error) {
+	c, err := r.Cookie(stateCookieNameFor(cfg, state))
 	if err != nil {
 		return nil, err
 	}
@@ -238,10 +254,10 @@ func readStateCookie(r *http.Request, cfg Config) (*handshakeState, error) {
 	return &hs, nil
 }
 
-// clearStateCookie expires the handshake cookie after the callback.
-func clearStateCookie(w http.ResponseWriter, cfg Config) {
+// clearStateCookie expires the per-state handshake cookie after the callback.
+func clearStateCookie(w http.ResponseWriter, cfg Config, state string) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     cfg.stateCookieName(),
+		Name:     stateCookieNameFor(cfg, state),
 		Value:    "",
 		Path:     cookiePath(cfg.BasePath),
 		HttpOnly: true,

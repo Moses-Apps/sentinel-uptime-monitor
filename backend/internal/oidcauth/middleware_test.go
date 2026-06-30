@@ -395,6 +395,101 @@ func TestHandler_SilentCheckErrorRedirectsGracefully(t *testing.T) {
 	}
 }
 
+// TestHandler_ConcurrentSilentStatesNoClobber is the regression test for
+// SENT-8: several silent-SSO probes fire on page load, each storing its own
+// per-state cookie. When the EARLIER callbacks return, their state cookie must
+// still be present (not overwritten by the later flows), so they validate
+// against their own entry instead of hard-rejecting with 400.
+func TestHandler_ConcurrentSilentStatesNoClobber(t *testing.T) {
+	cfg := enabledCfg()
+	m := New(cfg)
+	h := m.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+
+	// Three concurrent silent handshakes, each persisting its own cookie.
+	states := []string{"s-aaa", "s-bbb", "s-ccc"}
+	stateRec := httptest.NewRecorder()
+	for _, s := range states {
+		if err := setStateCookie(stateRec, cfg, &handshakeState{
+			State: s, CodeVerifier: "v-" + s, ReturnTo: "/apps/t/s/dashboard", Prompt: "none",
+		}); err != nil {
+			t.Fatalf("setStateCookie(%s): %v", s, err)
+		}
+	}
+	cookies := stateRec.Result().Cookies()
+	if len(cookies) != len(states) {
+		t.Fatalf("expected %d distinct per-state cookies, got %d", len(states), len(cookies))
+	}
+
+	// The FIRST flow's callback returns last (Keycloak login_required for a
+	// failed silent probe). With all cookies present it must resolve its OWN
+	// handshake and bounce gracefully — never a 400.
+	r := httptest.NewRequest("GET", "/apps/t/s/auth/callback?error=login_required&state=s-aaa", nil)
+	for _, c := range cookies {
+		r.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+
+	if rec.Code != http.StatusFound {
+		t.Fatalf("earliest concurrent silent callback status = %d, want 302 (no 400 race)", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "silent_sso=failed") {
+		t.Errorf("redirect Location = %q, want silent_sso=failed", loc)
+	}
+}
+
+// TestHandler_UnmatchedSilentStateFailsGracefully covers the case where a
+// silent callback's state cannot be matched to any stored handshake
+// (expired/unknown): it must 302 to silent-result with silent_sso=failed,
+// matching the prior build's behaviour, NOT hard-reject with 400.
+func TestHandler_UnmatchedSilentStateFailsGracefully(t *testing.T) {
+	m := New(enabledCfg())
+	h := m.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+
+	// Silent-marked state, but NO matching cookie on the request.
+	r := httptest.NewRequest("GET", "/apps/t/s/auth/callback?code=abc&state=s-gone", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+
+	if rec.Code != http.StatusFound {
+		t.Fatalf("unmatched silent callback status = %d, want 302 (graceful)", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "silent_sso=failed") {
+		t.Errorf("redirect Location = %q, want silent_sso=failed", loc)
+	}
+}
+
+// TestHandler_UnmatchedInteractiveStateRejected confirms an interactive flow
+// with unknown/replayed state is STILL hard-rejected (security preserved).
+func TestHandler_UnmatchedInteractiveStateRejected(t *testing.T) {
+	m := New(enabledCfg())
+	h := m.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+
+	r := httptest.NewRequest("GET", "/apps/t/s/auth/callback?code=abc&state=i-gone", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unmatched interactive callback status = %d, want 400", rec.Code)
+	}
+}
+
+// TestNewAuthState_MarkersAndUniqueness verifies the mode marker is applied
+// and the nonce is random.
+func TestNewAuthState_MarkersAndUniqueness(t *testing.T) {
+	silent := newAuthState("none")
+	interactive := newAuthState("")
+	if !stateIsSilent(silent) {
+		t.Errorf("silent state %q not recognised as silent", silent)
+	}
+	if stateIsSilent(interactive) {
+		t.Errorf("interactive state %q misclassified as silent", interactive)
+	}
+	if newAuthState("none") == newAuthState("none") {
+		t.Errorf("newAuthState should embed a random nonce")
+	}
+}
+
 func TestIdentityFrom_ZeroValueWhenAbsent(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)
 	id := IdentityFrom(r.Context())
