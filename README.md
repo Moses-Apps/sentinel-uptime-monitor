@@ -75,6 +75,7 @@ inherit that scope through their `profile_id` foreign key.
 | `0003_checks_outages.sql` | `checks`, `outages` |
 | `0004_notifications_actions.sql` | `notification_designs`, `platform_actions` |
 | `0005_notification_feed.sql` | `in_app_notifications`, `notification_deliveries` (Lane C runtime) |
+| `0006_platform_action_invocations.sql` | `platform_action_invocations` + `platform_actions.rate_limit_per_hour` (Lane D runtime) |
 
 ```
 profiles(id uuid pk, tenant_id, owner_user_id, name, description, color,
@@ -105,7 +106,13 @@ notification_designs(id, profile_id fk→profiles, name,
 
 platform_actions(id, profile_id fk→profiles, name, action_type default chat_prompt,
         prompt_template, trigger_on enum[down,up], is_admin_approved bool default false,
-        approved_by, approved_at, is_enabled, created_at, updated_at)
+        approved_by, approved_at, is_enabled, rate_limit_per_hour int default 5,
+        created_at, updated_at)
+
+platform_action_invocations(id, action_id fk→platform_actions, outage_id uuid,
+        transition enum[down,up], approved_by, rendered_prompt, status, detail,
+        invocation_ref, fired_at,
+        UNIQUE(action_id, outage_id, transition))         -- audit + idempotency/flap dedupe
 
 in_app_notifications(id, tenant_id, owner_user_id, profile_id fk→profiles,
         design_id fk→notification_designs null, endpoint_name,
@@ -221,6 +228,55 @@ is merged, `notify.NopDispatcher` satisfies the contract (does nothing), and the
 against a synthetic transition — pass a fixed `outage_id` twice to observe the
 dedupe.
 
+### Platform invocation actions (SENT-5, Lane D)
+
+Admin-gated **chat_prompt automations**: a user attaches a prompt template to a
+profile; when an endpoint transitions, an **approved** action opens a Moses
+Manager chat with the rendered prompt. Actions fire on the **same transition
+dispatcher** as Lane C notifications.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `/api/v1/profiles/{id}/actions` | List a profile's platform actions. |
+| `POST` | `/api/v1/profiles/{id}/actions` | Create an action — **always created UNAPPROVED**. |
+| `POST` | `/api/v1/profiles/{id}/actions/simulate` | Drive the action dispatcher with a synthetic transition. |
+| `GET` | `/api/v1/actions/{id}` | Fetch one action. |
+| `PUT` | `/api/v1/actions/{id}` | Replace an action's fields (**resets approval to false**). |
+| `DELETE` | `/api/v1/actions/{id}` | Delete an action. |
+| `POST` | `/api/v1/actions/{id}/approve` | **Admin-only**: approve so the action may fire. |
+| `POST` | `/api/v1/actions/{id}/unapprove` | **Admin-only**: revoke approval. |
+| `GET` | `/api/v1/actions/{id}/invocations` | The action's audit trail of fire attempts. |
+
+**An action** = `{name, action_type (default chat_prompt), prompt_template,
+trigger_on ∈ {down, up}, is_enabled, rate_limit_per_hour}` plus the
+server-managed approval fields `{is_admin_approved, approved_by, approved_at}`.
+The prompt template uses the **same variable set** as notifications.
+
+**Safety properties (all enforced server-side, not just in the UI):**
+
+- **Approval gate** — `is_admin_approved` defaults to `FALSE`. The dispatcher's
+  SQL predicate only loads `is_admin_approved = TRUE AND is_enabled = TRUE`
+  actions whose `trigger_on` matches, so an unapproved action **can never fire**,
+  even if a fire is requested directly. Editing an action re-resets approval.
+- **Admin gate** — `approve`/`unapprove` require the `oidc-admin` app role
+  (projected from the validated token); a non-admin gets `403`.
+- **Idempotency / flap dedupe** — one invocation per `(action, outage,
+  transition)` via `INSERT … ON CONFLICT DO NOTHING` on
+  `platform_action_invocations`.
+- **Rate limit** — `rate_limit_per_hour` (default 5, `0` = unlimited) caps fires
+  per action over a rolling hour; over-limit attempts are recorded as
+  `rate_limited`.
+- **Audit trail** — every attempt records who approved it, when it fired, the
+  rendered prompt, the outcome, and the platform invocation reference.
+
+The invocation itself goes through `notify.ActionInvoker`. In production
+(`HTTPInvoker`) it POSTs the rendered chat_prompt to the platform-action
+endpoint (`MOSES_PLATFORM_ACTION_URL`, optional consent token); when that env is
+unset it degrades to a `RecordingInvoker` that records the rendered intent
+without firing — so the approval/audit/rate-limit path stays exercised. Only the
+synchronous `chat_prompt` type is used (never `launch_agent`), so the
+platform-actions fan-out guardrails do not apply to this app pod.
+
 ### Stubbed for downstream lanes (stable shapes today)
 
 Collection `GET`s return `[]`; writes / item routes return `501
@@ -235,8 +291,6 @@ change**.
 | `POST` | `/api/v1/profiles/{id}/endpoints` | Lane B | `501` |
 | `GET`/`PUT`/`DELETE` | `/api/v1/endpoints/{id}` | Lane B | `501` |
 | `GET` | `/api/v1/endpoints/{id}/checks` | Lane B | `[]` |
-| `GET` | `/api/v1/profiles/{id}/actions` | Lane D | `[]` |
-| `POST` | `/api/v1/profiles/{id}/actions` | Lane D | `501` |
 
 The OpenAPI document (`backend/api/openapi.json`, served at
 `/api/openapi.json`) describes every route above and is the source of truth for

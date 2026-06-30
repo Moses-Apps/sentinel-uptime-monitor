@@ -141,8 +141,30 @@
     },
     "/profiles/{id}/actions": {
       "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "get": { "operationId": "listActions", "summary": "List a profile's platform actions (Lane D stub — returns [])", "responses": { "200": { "description": "Platform action list" } } },
-      "post": { "operationId": "createAction", "summary": "Create a platform action (Lane D stub — 501)", "responses": { "501": { "description": "Not implemented" } } }
+      "get": { "operationId": "listActions", "summary": "List a profile's platform actions (newest first)", "responses": { "200": { "description": "Platform action list", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/PlatformAction" } } } } } } },
+      "post": { "operationId": "createAction", "summary": "Create a platform action under a profile. Always created UNAPPROVED — it cannot fire until an admin approves it.", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlatformActionInput" } } } }, "responses": { "201": { "description": "Created action (is_admin_approved=false)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlatformAction" } } } } } }
+    },
+    "/profiles/{id}/actions/simulate": {
+      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
+      "post": { "operationId": "simulateAction", "summary": "Drive the action dispatcher with a synthetic up/down transition. Only approved+enabled matching actions fire.", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SimulateInput" } } } }, "responses": { "200": { "description": "Per-action fire summary" } } }
+    },
+    "/actions/{id}": {
+      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
+      "get": { "operationId": "getAction", "summary": "Fetch one platform action", "responses": { "200": { "description": "Action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlatformAction" } } } }, "404": { "description": "Not found" } } },
+      "put": { "operationId": "updateAction", "summary": "Replace an action's fields. Editing RESETS approval to false — the changed action must be re-approved.", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlatformActionInput" } } } }, "responses": { "200": { "description": "Updated action (re-set to unapproved)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlatformAction" } } } }, "404": { "description": "Not found" } } },
+      "delete": { "operationId": "deleteAction", "summary": "Delete a platform action", "responses": { "204": { "description": "Deleted" }, "404": { "description": "Not found" } } }
+    },
+    "/actions/{id}/approve": {
+      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
+      "post": { "operationId": "approveAction", "summary": "Admin-only: approve an action so it may fire. Records approved_by/approved_at.", "responses": { "200": { "description": "Approved action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlatformAction" } } } }, "403": { "description": "Caller lacks the oidc-admin role" }, "404": { "description": "Not found" } } }
+    },
+    "/actions/{id}/unapprove": {
+      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
+      "post": { "operationId": "unapproveAction", "summary": "Admin-only: revoke an action's approval so it can no longer fire.", "responses": { "200": { "description": "Un-approved action", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlatformAction" } } } }, "403": { "description": "Caller lacks the oidc-admin role" }, "404": { "description": "Not found" } } }
+    },
+    "/actions/{id}/invocations": {
+      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
+      "get": { "operationId": "listActionInvocations", "summary": "The action's audit trail of fire attempts (newest first)", "responses": { "200": { "description": "Invocation audit list", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/ActionInvocation" } } } } } } }
     }
   },
   "components": {
@@ -296,6 +318,51 @@
               }
             }
           }
+        }
+      },
+      "PlatformAction": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "profile_id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "action_type": { "type": "string", "enum": ["chat_prompt"] },
+          "prompt_template": { "type": "string", "description": "Mustache-style template over the same variable set as notifications." },
+          "trigger_on": { "type": "string", "enum": ["down", "up"] },
+          "is_enabled": { "type": "boolean" },
+          "is_admin_approved": { "type": "boolean", "description": "Server-side firing gate. False until an admin approves; an unapproved action never fires." },
+          "approved_by": { "type": "string", "nullable": true },
+          "approved_at": { "type": "string", "format": "date-time", "nullable": true },
+          "rate_limit_per_hour": { "type": "integer", "description": "Max fires per rolling hour (0 = unlimited)." },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "PlatformActionInput": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string" },
+          "action_type": { "type": "string", "enum": ["chat_prompt"], "description": "Defaults to chat_prompt." },
+          "prompt_template": { "type": "string" },
+          "trigger_on": { "type": "string", "enum": ["down", "up"], "description": "Defaults to down." },
+          "is_enabled": { "type": "boolean" },
+          "rate_limit_per_hour": { "type": "integer", "description": "Defaults to 5; 0 disables the limit." }
+        }
+      },
+      "ActionInvocation": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "action_id": { "type": "string", "format": "uuid" },
+          "outage_id": { "type": "string", "format": "uuid" },
+          "transition": { "type": "string", "enum": ["down", "up"] },
+          "approved_by": { "type": "string", "description": "Snapshot of who approved the action at fire time." },
+          "rendered_prompt": { "type": "string" },
+          "status": { "type": "string", "enum": ["invoked", "failed", "skipped", "rate_limited", "recorded", "deduped", "pending"] },
+          "detail": { "type": "string" },
+          "invocation_ref": { "type": "string", "description": "Platform invocation / conversation id." },
+          "fired_at": { "type": "string", "format": "date-time" }
         }
       },
       "InAppNotification": {

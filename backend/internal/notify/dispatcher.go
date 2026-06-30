@@ -18,16 +18,19 @@ import (
 // recording one row per (design, outage, transition) in notification_deliveries
 // so the work is idempotent and flap-safe.
 type DBDispatcher struct {
-	db     *sql.DB
-	client *http.Client
+	db      *sql.DB
+	client  *http.Client
+	actions *ActionDispatcher
 }
 
 // NewDBDispatcher builds a DBDispatcher with a bounded-timeout HTTP client for
-// webhook / email-provider delivery.
+// webhook / email-provider delivery, plus the Lane D action dispatcher that
+// fires admin-approved platform actions on the same transitions.
 func NewDBDispatcher(db *sql.DB) *DBDispatcher {
 	return &DBDispatcher{
-		db:     db,
-		client: &http.Client{Timeout: 10 * time.Second},
+		db:      db,
+		client:  &http.Client{Timeout: 10 * time.Second},
+		actions: NewActionDispatcher(db),
 	}
 }
 
@@ -56,11 +59,18 @@ type DeliveryResult struct {
 	Body     string `json:"body,omitempty"`
 }
 
-// OnTransition implements the Dispatcher contract; it discards the per-design
-// summary that Dispatch returns.
+// OnTransition implements the Dispatcher contract: it delivers Lane C
+// notifications AND fires Lane D platform actions for the transition, discarding
+// the per-item summaries. An action-firing error is logged but never masks a
+// notification-delivery error — the two lanes are independent.
 func (d *DBDispatcher) OnTransition(ctx context.Context, t Transition) error {
-	_, err := d.Dispatch(ctx, t)
-	return err
+	_, derr := d.Dispatch(ctx, t)
+	if d.actions != nil {
+		if _, aerr := d.actions.DispatchActions(ctx, t); aerr != nil {
+			log.Printf("notify: action dispatch failed for outage %s: %v", t.OutageID, aerr)
+		}
+	}
+	return derr
 }
 
 // Dispatch evaluates and delivers every matching enabled design for the
