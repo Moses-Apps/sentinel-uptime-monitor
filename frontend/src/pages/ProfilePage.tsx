@@ -4,64 +4,31 @@ import { useAuth } from '../auth/useAuth';
 import { useProfile, useSelectProfile, useDeleteProfile } from '../api/hooks';
 import { getErrorMessage } from '../api/client';
 import Drawer from '../components/Drawer';
-import Icon, { type IconName } from '../components/Icon';
+import Icon from '../components/Icon';
+import ProfileForm from '../components/profile/ProfileForm';
+import EndpointsSection from '../components/profile/EndpointsSection';
+import NotificationsSection from '../components/profile/NotificationsSection';
+import ActionsSection from '../components/profile/ActionsSection';
 import './pages.css';
 
 /**
- * Profile page — altitude 2 detail + altitude-3 entry points. Holds the
- * profile's endpoints, notification designs, and actions. Those lists are
- * Lane B/C/D territory: the foundation renders intentional empty states and
- * the Drawer scaffolding (the "Add" affordances) so the downstream lanes drop
- * their editors in without re-plumbing navigation.
+ * Profile page — altitude 2 detail + altitude-3 workspace. One rich page per
+ * notification profile: a header (name, color, description, watch toggle,
+ * edit/delete) over three live sections — Endpoints, Notifications, and the
+ * admin-gated Actions — each owning its own CRUD against the documented API.
  */
-type DrawerKind = 'endpoint' | 'notification' | 'action' | null;
-
-const SECTIONS: {
-  kind: Exclude<DrawerKind, null>;
-  icon: IconName;
-  title: string;
-  blurb: string;
-  add: string;
-  lane: string;
-}[] = [
-  {
-    kind: 'endpoint',
-    icon: 'globe',
-    title: 'Endpoints',
-    blurb: 'The URLs this profile watches — method, expected status, interval, and (for private endpoints) Keycloak credentials.',
-    add: 'Add endpoint',
-    lane: 'the monitoring engine',
-  },
-  {
-    kind: 'notification',
-    icon: 'bell',
-    title: 'Notifications',
-    blurb: 'Message designs fired when an endpoint goes down or recovers — email, webhook, or in-app.',
-    add: 'Add notification',
-    lane: 'the notifications lane',
-  },
-  {
-    kind: 'action',
-    icon: 'bolt',
-    title: 'Actions',
-    blurb: 'Admin-approved Moses Manager prompts triggered on an up/down transition.',
-    add: 'Add action',
-    lane: 'the actions lane',
-  },
-];
-
 export default function ProfilePage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { phase } = useAuth();
+  const { phase, me, signIn } = useAuth();
   const authenticated = phase === 'authenticated';
   const { data: profile, isPending, isError, error } = useProfile(id, authenticated);
   const select = useSelectProfile();
   const del = useDeleteProfile();
-  const [drawer, setDrawer] = useState<DrawerKind>(null);
+  const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
-  if (phase === 'loading' || isPending) {
+  if (phase === 'loading' || (authenticated && isPending)) {
     return (
       <div className="page">
         <BackLink />
@@ -74,7 +41,12 @@ export default function ProfilePage() {
     return (
       <div className="page">
         <BackLink />
-        <div className="banner banner-warn">Sign in to view this profile.</div>
+        <div className="card">
+          <div className="banner banner-warn" style={{ marginBottom: 'var(--spacing-4)' }}>
+            Sign in to view this profile.
+          </div>
+          <button className="btn btn-primary" onClick={signIn}>Sign in with Moses</button>
+        </div>
       </div>
     );
   }
@@ -88,7 +60,7 @@ export default function ProfilePage() {
     );
   }
 
-  const activeSection = SECTIONS.find((s) => s.kind === drawer);
+  const isAdmin = !!me?.is_app_admin;
 
   return (
     <div className="page" style={{ '--chip': profile.color } as CSSProperties}>
@@ -110,6 +82,9 @@ export default function ProfilePage() {
           >
             <Icon name="check" size={16} /> {profile.is_selected ? 'Watching' : 'Watch'}
           </button>
+          <button className="btn btn-ghost btn-icon" onClick={() => setEditing(true)} aria-label="Edit profile">
+            <Icon name="pencil" size={16} />
+          </button>
           {confirming ? (
             <span className="confirm-inline">
               <button
@@ -119,9 +94,7 @@ export default function ProfilePage() {
               >
                 {del.isPending ? 'Deleting…' : 'Confirm delete'}
               </button>
-              <button className="btn btn-ghost btn-sm" onClick={() => setConfirming(false)}>
-                Cancel
-              </button>
+              <button className="btn btn-ghost btn-sm" onClick={() => setConfirming(false)}>Cancel</button>
             </span>
           ) : (
             <button className="btn btn-ghost btn-icon" onClick={() => setConfirming(true)} aria-label="Delete profile">
@@ -131,46 +104,12 @@ export default function ProfilePage() {
         </div>
       </section>
 
-      {SECTIONS.map((s) => (
-        <section className="card" key={s.kind}>
-          <div className="card-head">
-            <h3 className="section-title">
-              <Icon name={s.icon} size={18} /> {s.title}
-            </h3>
-            <button className="btn btn-secondary btn-sm" onClick={() => setDrawer(s.kind)}>
-              <Icon name="plus" size={16} /> {s.add}
-            </button>
-          </div>
-          <div className="empty-state empty-state-sm">
-            <Icon name={s.icon} size={24} />
-            <p className="empty-note">{s.blurb}</p>
-            <p className="empty-hint">None yet — add the first one to get started.</p>
-          </div>
-        </section>
-      ))}
+      <EndpointsSection profileId={profile.id} profileName={profile.name} />
+      <NotificationsSection profileId={profile.id} profileName={profile.name} />
+      <ActionsSection profileId={profile.id} profileName={profile.name} isAdmin={isAdmin} />
 
-      <Drawer
-        open={drawer !== null}
-        title={activeSection?.add ?? ''}
-        eyebrow={profile.name}
-        onClose={() => setDrawer(null)}
-      >
-        {activeSection && (
-          <div className="drawer-placeholder">
-            <span className="drawer-placeholder-icon">
-              <Icon name={activeSection.icon} size={28} />
-            </span>
-            <p className="empty-title">{activeSection.title} editor</p>
-            <p className="empty-note">
-              The full {activeSection.title.toLowerCase()} configuration form is
-              delivered by {activeSection.lane}. The route, drawer, and data
-              contract are wired here so it drops in cleanly.
-            </p>
-            <button className="btn btn-ghost" onClick={() => setDrawer(null)}>
-              Close
-            </button>
-          </div>
-        )}
+      <Drawer open={editing} title="Edit profile" eyebrow={profile.name} onClose={() => setEditing(false)}>
+        <ProfileForm profile={profile} onDone={() => setEditing(false)} />
       </Drawer>
     </div>
   );

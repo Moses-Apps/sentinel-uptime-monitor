@@ -7,4 +7,8 @@ export const queryKeys = {
   status: ['status'] as const,
   profiles: ['profiles'] as const,
   profile: (id: string) => ['profiles', id] as const,
+  endpoints: (profileId: string) => ['profiles', profileId, 'endpoints'] as const,
+  checks: (endpointId: string) => ['endpoints', endpointId, 'checks'] as const,
+  notifications: (profileId: string) => ['profiles', profileId, 'notifications'] as const,
+  actions: (profileId: string) => ['profiles', profileId, 'actions'] as const,
 };
