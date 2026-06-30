@@ -191,6 +191,16 @@ func buildMux(basePath string, oidcEnabled bool, entriesHandler *handler.Entries
 
 	registerSentinelRoutes(mux, basePath, db, credCipher)
 
+	// Catch-all for any unmatched /api/* path: a JSON 404 instead of the
+	// ServeMux default text/plain "404 page not found", so a browser fetch()
+	// never has to parse a non-JSON body (SENT-2). More-specific route
+	// patterns above always win over this subtree pattern. Registered at the
+	// canonical root AND the base-path alias (mirrors /api/openapi.json).
+	mux.HandleFunc("/api/", handler.NotFoundJSON)
+	if basePath != "" {
+		mux.HandleFunc(basePath+"/api/", handler.NotFoundJSON)
+	}
+
 	return mux
 }
 

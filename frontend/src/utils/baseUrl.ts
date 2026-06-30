@@ -1,34 +1,37 @@
 /**
- * MOSES ROUTING — two cases, do NOT conflate them:
+ * MOSES ROUTING — every browser-built URL (API fetches AND /auth/*
+ * navigations) is ABSOLUTE and carries the live base path exactly ONCE.
  *
- * 1. API-fetch URLs (getAPIURL): built WITHOUT the base prefix and kept
- *    RELATIVE (no leading slash). Moses serves each app under a sub-path
- *    (e.g. /apps/<t>/<a>/); a relative path lets the browser resolve it
- *    against the mounted page, adding the sub-path exactly ONCE. A leading
- *    slash here would bypass the sub-path and break routing.
+ * Why absolute, not path-relative: the app is a client-side-routed SPA, so
+ * window.location is whatever sub-route the user is on (e.g.
+ * /apps/<t>/<a>/profiles/123). A path-relative fetch like 'api/v1/...'
+ * resolves against the CURRENT route's directory, not the app mount — under
+ * /apps/<t>/<a>/profiles/123 it becomes /apps/<t>/<a>/profiles/api/v1/...,
+ * which the backend never registered. That 404s, nginx's SPA try_files
+ * fallback serves index.html, and the fetch crashes with
+ * `Unexpected token '<' ... is not valid JSON` (SENT-2).
  *
- * 2. URLs that EXPLICITLY include the base prefix (getBasePath — e.g. the
- *    /auth/* navigations in auth/silentSSO.ts) MUST be ABSOLUTE (leading
- *    slash). A path-relative URL that already carries the base gets the
- *    base prepended a SECOND time by relative resolution from a sub-route,
- *    producing the doubled /apps/<t>/<a>/apps/<t>/<a>/auth/... bug.
+ * getBasePath() returns the mount the app is reachable at RIGHT NOW
+ * (/apps/<t>/<a> under the canonical Moses host, or "/" at a custom-hostname
+ * root / standalone). Prepending it to the API path yields a single, correct,
+ * route-independent URL. The /auth/* navigations in auth/silentSSO.ts already
+ * use this exact construction — getAPIURL keeps the API surface consistent.
  */
 
 /**
- * Get the base URL for API requests
- * In development: uses Vite proxy
- * In production: uses relative URLs (nginx proxy)
+ * getAPIURL turns a bare API path ('api/v1/...') into an ABSOLUTE URL rooted
+ * at the live base path, so it routes the same from any SPA sub-route:
+ *   - standalone / custom-hostname root -> '/api/v1/...'
+ *   - canonical Moses mount             -> '/apps/<t>/<a>/api/v1/...'
+ * The leading slash on the input is stripped first so callers can pass either
+ * 'api/v1/x' or '/api/v1/x'. See the MOSES ROUTING note at the top of file.
  */
-export function getBaseURL(): string {
-  return '';
-}
-
 export function getAPIURL(path: string): string {
-  const base = getBaseURL();
-  // Strip leading slashes so the result is always a relative path.
-  // See MOSES ROUTING comment at top of file.
   const cleanPath = path.replace(/^\/+/, '');
-  return `${base}${cleanPath}`;
+  const base = getBasePath();
+  // base is "/" at root (no prefix) or "/apps/<t>/<a>" under the mount.
+  const prefix = base === '/' ? '' : base;
+  return `${prefix}/${cleanPath}`;
 }
 
 /**
