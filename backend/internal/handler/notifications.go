@@ -16,7 +16,7 @@ import (
 // (per-channel templates under a profile), the live render-preview, the
 // in-app feed, and a simulate endpoint that drives the delivery dispatcher
 // against a synthetic transition. Every row is scoped through its profile,
-// which is owned by BOTH the deploy-pinned tenant and the OIDC subject.
+// which lives in the shared deploy-pinned tenant space (no per-user scoping).
 type NotificationsHandler struct {
 	db         *sql.DB
 	dispatcher *notify.DBDispatcher
@@ -47,24 +47,24 @@ var (
 	validTriggers = map[string]bool{"down": true, "up": true, "both": true}
 )
 
-// ownProfile returns the profile's name if it belongs to the caller, else
-// sql.ErrNoRows. Used to authorize the {id} in /profiles/{id}/notifications.
-func (h *NotificationsHandler) ownProfile(r *http.Request, sub, profileID string) (string, error) {
+// ownProfile returns the profile's name if it exists in the shared tenant
+// space, else sql.ErrNoRows. Used to resolve the {id} in
+// /profiles/{id}/notifications.
+func (h *NotificationsHandler) ownProfile(r *http.Request, profileID string) (string, error) {
 	var name string
 	err := h.db.QueryRowContext(r.Context(),
-		`SELECT name FROM profiles WHERE tenant_id = $1 AND owner_user_id = $2 AND id = $3`,
-		config.SelfTenantID(), sub, profileID).Scan(&name)
+		`SELECT name FROM profiles WHERE tenant_id = $1 AND id = $2`,
+		config.SelfTenantID(), profileID).Scan(&name)
 	return name, err
 }
 
 // List returns a profile's notification designs, newest first.
 func (h *NotificationsHandler) List(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	profileID := r.PathValue("id")
-	if _, err := h.ownProfile(r, sub, profileID); err != nil {
+	if _, err := h.ownProfile(r, profileID); err != nil {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
@@ -136,12 +136,11 @@ func (in designInput) validate() (name, channel, trigger string, target []byte, 
 
 // Create inserts a new notification design under the caller's profile.
 func (h *NotificationsHandler) Create(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	profileID := r.PathValue("id")
-	if _, err := h.ownProfile(r, sub, profileID); err != nil {
+	if _, err := h.ownProfile(r, profileID); err != nil {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
@@ -172,11 +171,10 @@ func (h *NotificationsHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 // Get returns one design owned (via its profile) by the caller.
 func (h *NotificationsHandler) Get(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
-	row := h.db.QueryRowContext(r.Context(), designSelectByID, config.SelfTenantID(), sub, r.PathValue("id"))
+	row := h.db.QueryRowContext(r.Context(), designSelectByID, config.SelfTenantID(), r.PathValue("id"))
 	d, err := scanDesign(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found")
@@ -191,8 +189,7 @@ func (h *NotificationsHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 // Update replaces a design's fields (PUT — the UI sends the full object).
 func (h *NotificationsHandler) Update(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	var in designInput
@@ -206,14 +203,14 @@ func (h *NotificationsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	row := h.db.QueryRowContext(r.Context(),
 		`UPDATE notification_designs d
-		    SET name = $4, channel = $5, subject_template = $6, body_template = $7,
-		        trigger_on = $8, target = $9, is_enabled = $10, updated_at = now()
+		    SET name = $3, channel = $4, subject_template = $5, body_template = $6,
+		        trigger_on = $7, target = $8, is_enabled = $9, updated_at = now()
 		   FROM profiles p
-		  WHERE d.profile_id = p.id AND d.id = $3
-		    AND p.tenant_id = $1 AND p.owner_user_id = $2
+		  WHERE d.profile_id = p.id AND d.id = $2
+		    AND p.tenant_id = $1
 		 RETURNING d.id, d.profile_id, d.name, d.channel, d.subject_template, d.body_template,
 		           d.trigger_on, d.target, d.is_enabled, d.created_at, d.updated_at`,
-		config.SelfTenantID(), sub, r.PathValue("id"),
+		config.SelfTenantID(), r.PathValue("id"),
 		name, channel, in.SubjectTemplate, in.BodyTemplate, trigger, target, enabled)
 	d, err := scanDesign(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -229,16 +226,15 @@ func (h *NotificationsHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 // Delete removes a design owned (via its profile) by the caller.
 func (h *NotificationsHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	res, err := h.db.ExecContext(r.Context(),
 		`DELETE FROM notification_designs d
 		  USING profiles p
-		  WHERE d.profile_id = p.id AND d.id = $3
-		    AND p.tenant_id = $1 AND p.owner_user_id = $2`,
-		config.SelfTenantID(), sub, r.PathValue("id"))
+		  WHERE d.profile_id = p.id AND d.id = $2
+		    AND p.tenant_id = $1`,
+		config.SelfTenantID(), r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "delete_failed")
 		return
@@ -270,11 +266,10 @@ type previewVar struct {
 // preview in the designer UI. The profile name in the sample defaults to the
 // real profile so the preview feels concrete.
 func (h *NotificationsHandler) Preview(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
-	profileName, err := h.ownProfile(r, sub, r.PathValue("id"))
+	profileName, err := h.ownProfile(r, r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
@@ -323,12 +318,11 @@ type simulateInput struct {
 // enabled designs render and dispatch; the dedupe ledger prevents duplicates
 // when the same outage_id+transition is replayed.
 func (h *NotificationsHandler) Simulate(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	profileID := r.PathValue("id")
-	if _, err := h.ownProfile(r, sub, profileID); err != nil {
+	if _, err := h.ownProfile(r, profileID); err != nil {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
@@ -385,19 +379,18 @@ type InAppNotification struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
-// Feed returns the caller's in-app notifications, newest first.
+// Feed returns the tenant's in-app notifications, newest first.
 func (h *NotificationsHandler) Feed(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	rows, err := h.db.QueryContext(r.Context(),
 		`SELECT id, profile_id, design_id, endpoint_name, transition, subject, body, is_read, created_at
 		   FROM in_app_notifications
-		  WHERE tenant_id = $1 AND owner_user_id = $2
+		  WHERE tenant_id = $1
 		  ORDER BY created_at DESC
 		  LIMIT 200`,
-		config.SelfTenantID(), sub)
+		config.SelfTenantID())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "query_failed")
 		return
@@ -419,14 +412,13 @@ func (h *NotificationsHandler) Feed(w http.ResponseWriter, r *http.Request) {
 
 // MarkRead flips an in-app notification's is_read flag to true.
 func (h *NotificationsHandler) MarkRead(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	res, err := h.db.ExecContext(r.Context(),
 		`UPDATE in_app_notifications SET is_read = TRUE
-		  WHERE tenant_id = $1 AND owner_user_id = $2 AND id = $3`,
-		config.SelfTenantID(), sub, r.PathValue("id"))
+		  WHERE tenant_id = $1 AND id = $2`,
+		config.SelfTenantID(), r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "update_failed")
 		return
@@ -444,7 +436,7 @@ const designSelectByID = `
 	       d.trigger_on, d.target, d.is_enabled, d.created_at, d.updated_at
 	  FROM notification_designs d
 	  JOIN profiles p ON p.id = d.profile_id
-	 WHERE p.tenant_id = $1 AND p.owner_user_id = $2 AND d.id = $3`
+	 WHERE p.tenant_id = $1 AND d.id = $2`
 
 // rowScanner is satisfied by both *sql.Row and *sql.Rows.
 type rowScanner interface {

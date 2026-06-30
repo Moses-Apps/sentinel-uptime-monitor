@@ -80,10 +80,10 @@ func (d *DBDispatcher) Dispatch(ctx context.Context, t Transition) ([]DeliveryRe
 		return nil, fmt.Errorf("transition missing outage_id")
 	}
 
-	var tenant, owner, profileName string
+	var tenant, profileName string
 	err := d.db.QueryRowContext(ctx,
-		`SELECT tenant_id, owner_user_id, name FROM profiles WHERE id = $1`,
-		t.ProfileID).Scan(&tenant, &owner, &profileName)
+		`SELECT tenant_id, name FROM profiles WHERE id = $1`,
+		t.ProfileID).Scan(&tenant, &profileName)
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("profile %s not found", t.ProfileID)
 	}
@@ -150,7 +150,7 @@ func (d *DBDispatcher) Dispatch(ctx context.Context, t Transition) ([]DeliveryRe
 		}
 
 		status, detail := d.deliver(ctx, deliverInput{
-			tenant: tenant, owner: owner, profileID: t.ProfileID,
+			tenant: tenant, profileID: t.ProfileID,
 			designID: ds.id, channel: ds.channel, trigger: string(t.Kind),
 			endpointName: t.EndpointName, subject: res.Subject, body: res.Body,
 			target: tgt,
@@ -193,10 +193,10 @@ func (d *DBDispatcher) finish(ctx context.Context, designID, outageID string, ki
 }
 
 type deliverInput struct {
-	tenant, owner, profileID, designID string
-	channel, trigger, endpointName     string
-	subject, body                      string
-	target                             Target
+	tenant, profileID, designID    string
+	channel, trigger, endpointName string
+	subject, body                  string
+	target                         Target
 }
 
 // deliver routes a rendered message to its channel and returns (status, detail).
@@ -205,9 +205,9 @@ func (d *DBDispatcher) deliver(ctx context.Context, in deliverInput) (string, st
 	case "in_app":
 		if _, err := d.db.ExecContext(ctx,
 			`INSERT INTO in_app_notifications
-			   (tenant_id, owner_user_id, profile_id, design_id, endpoint_name, transition, subject, body)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			in.tenant, in.owner, in.profileID, in.designID, in.endpointName, in.trigger, in.subject, in.body); err != nil {
+			   (tenant_id, profile_id, design_id, endpoint_name, transition, subject, body)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			in.tenant, in.profileID, in.designID, in.endpointName, in.trigger, in.subject, in.body); err != nil {
 			return "failed", "insert in_app: " + err.Error()
 		}
 		return "delivered", "persisted to in-app feed"

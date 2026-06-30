@@ -58,8 +58,7 @@ type StatusResponse struct {
 // Status returns the aggregated traffic light plus the per-profile /
 // per-endpoint breakdown for the caller.
 func (h *StatusHandler) Status(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	tenant := config.SelfTenantID()
@@ -83,10 +82,10 @@ func (h *StatusHandler) Status(w http.ResponseWriter, r *http.Request) {
 		  FROM profiles p
 		  LEFT JOIN endpoints e ON e.profile_id = p.id AND e.is_enabled
 		  LEFT JOIN outages  o ON o.endpoint_id = e.id AND o.is_open
-		 WHERE p.tenant_id = $1 AND p.owner_user_id = $2`
-	args := []any{tenant, sub}
+		 WHERE p.tenant_id = $1`
+	args := []any{tenant}
 	if len(explicitIDs) > 0 {
-		query += ` AND p.id::text = ANY($3)`
+		query += ` AND p.id::text = ANY($2)`
 		args = append(args, pgTextArray(explicitIDs))
 	} else {
 		query += ` AND p.is_selected`

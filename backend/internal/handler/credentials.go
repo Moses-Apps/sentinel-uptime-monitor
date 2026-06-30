@@ -88,12 +88,11 @@ func normalizeCredentialInput(in credentialInput) (normalizedCredential, string,
 // exposes the secret. A private endpoint with no credentials row yet returns
 // configured=false (200), not 404.
 func (h *CredentialsHandler) Get(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	endpointID := r.PathValue("id")
-	if !h.ownsEndpoint(r, sub, endpointID) {
+	if !h.ownsEndpoint(r, endpointID) {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
@@ -138,12 +137,11 @@ func (h *CredentialsHandler) Get(w http.ResponseWriter, r *http.Request) {
 // password is encrypted at rest, the endpoint is promoted to `private`, and any
 // cached bearer token is invalidated (so a rotation forces a fresh login).
 func (h *CredentialsHandler) Set(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	endpointID := r.PathValue("id")
-	if !h.ownsEndpoint(r, sub, endpointID) {
+	if !h.ownsEndpoint(r, endpointID) {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
@@ -220,12 +218,11 @@ func (h *CredentialsHandler) Set(w http.ResponseWriter, r *http.Request) {
 
 // Delete removes an endpoint's credentials and reverts it to a public endpoint.
 func (h *CredentialsHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	endpointID := r.PathValue("id")
-	if !h.ownsEndpoint(r, sub, endpointID) {
+	if !h.ownsEndpoint(r, endpointID) {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
@@ -255,14 +252,15 @@ func (h *CredentialsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ownsEndpoint reports whether the caller owns the endpoint via its profile.
-func (h *CredentialsHandler) ownsEndpoint(r *http.Request, sub, endpointID string) bool {
+// ownsEndpoint reports whether the endpoint exists via a profile in the shared
+// tenant space.
+func (h *CredentialsHandler) ownsEndpoint(r *http.Request, endpointID string) bool {
 	var exists bool
 	err := h.db.QueryRowContext(r.Context(),
 		`SELECT EXISTS(
 		   SELECT 1 FROM endpoints e
 		     JOIN profiles p ON p.id = e.profile_id
-		    WHERE e.id = $1 AND p.tenant_id = $2 AND p.owner_user_id = $3)`,
-		endpointID, config.SelfTenantID(), sub).Scan(&exists)
+		    WHERE e.id = $1 AND p.tenant_id = $2)`,
+		endpointID, config.SelfTenantID()).Scan(&exists)
 	return err == nil && exists
 }
