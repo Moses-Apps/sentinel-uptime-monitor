@@ -1,0 +1,310 @@
+/* Shared styling for the fullstack-oidc demo pages.
+   Tokens live in styles/theme.css; this file only composes them. */
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-6);
+}
+
+.page > h2 {
+  font-size: var(--font-size-3xl);
+  margin: 0;
+}
+
+.page-intro {
+  color: var(--color-text-secondary);
+  margin: 0;
+  max-width: 70ch;
+}
+
+/* Bento content card: elevated emerald-aligned surface with hover lift. */
+.card {
+  position: relative;
+  background: var(--color-primary-background);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-lg);
+  padding: var(--spacing-6);
+  box-shadow: var(--shadow-md);
+  transition: box-shadow var(--dur) var(--ease-out), transform var(--dur) var(--ease-out);
+}
+
+.card:hover {
+  box-shadow: var(--shadow-lg);
+  transform: translateY(-2px);
+}
+
+.card h3 {
+  font-size: var(--font-size-xl);
+  margin: 0 0 var(--spacing-4) 0;
+}
+
+.card h4 {
+  font-size: var(--font-size-base);
+  margin: 0 0 var(--spacing-2) 0;
+}
+
+.card p:last-child {
+  margin-bottom: 0;
+}
+
+/* Route badges — PUBLIC vs PROTECTED vs ROLE-GATED. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25em 0.62em;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border: 1px solid var(--color-border-subtle);
+}
+
+.badge-public {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+  border-color: rgba(var(--color-primary-rgb), 0.3);
+}
+
+.badge-protected {
+  background: var(--color-info-bg);
+  color: var(--color-info);
+}
+
+.badge-role {
+  background: var(--color-brand-primary-light);
+  color: var(--color-brand-primary);
+  border-color: rgba(var(--color-primary-rgb), 0.4);
+}
+
+/* Definition-list identity display. */
+.kv {
+  display: grid;
+  grid-template-columns: 160px 1fr;
+  gap: var(--spacing-2) var(--spacing-4);
+  margin: 0;
+}
+
+.kv dt {
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.kv dd {
+  margin: 0;
+  color: var(--color-text-secondary);
+  word-break: break-word;
+}
+
+/* Role chips. */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-2);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--spacing-1) var(--spacing-3);
+  border-radius: 999px;
+  background: var(--color-brand-primary-light);
+  color: var(--color-brand-primary);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  border: 1px solid rgba(var(--color-primary-rgb), 0.3);
+}
+
+.chip-empty {
+  background: var(--color-secondary-background);
+  color: var(--color-text-tertiary);
+  border: 1px dashed var(--color-border-strong);
+}
+
+/* Status banners. */
+.banner {
+  border-radius: var(--radius-md);
+  padding: var(--spacing-3) var(--spacing-4);
+  font-size: var(--font-size-sm);
+  border: 1px solid transparent;
+}
+
+.banner code { background: rgba(var(--color-page-rgb), 0.45); border-color: transparent; }
+
+.banner-info {
+  background: var(--color-info-bg);
+  color: var(--color-info);
+  border-color: rgba(var(--color-info), 0.3);
+}
+
+.banner-ok {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+}
+
+.banner-warn {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+
+.banner-error {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}
+
+/* Route table. */
+.route-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-sm);
+}
+
+.route-table th,
+.route-table td {
+  text-align: left;
+  padding: var(--spacing-3);
+  border-bottom: 1px solid var(--color-border-subtle);
+  vertical-align: top;
+}
+
+.route-table th {
+  color: var(--color-text-tertiary);
+  font-weight: var(--font-weight-semibold);
+}
+
+.route-table tbody tr {
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.route-table tbody tr:hover {
+  background: var(--color-bg-hover);
+}
+
+.route-table tr:last-child td {
+  border-bottom: none;
+}
+
+/* Numbered step list for the walkthrough. */
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-4);
+  counter-reset: step;
+}
+
+.steps li {
+  display: grid;
+  grid-template-columns: 32px 1fr;
+  gap: var(--spacing-4);
+  align-items: start;
+}
+
+.steps li::before {
+  counter-increment: step;
+  content: counter(step);
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  background: var(--color-brand-primary-button);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-weight: var(--font-weight-bold);
+  font-size: var(--font-size-sm);
+}
+
+.steps li strong {
+  display: block;
+  margin-bottom: var(--spacing-1);
+}
+
+.steps li p {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+/* Inline form. */
+.entry-form {
+  display: flex;
+  gap: var(--spacing-3);
+  margin-bottom: var(--spacing-4);
+}
+
+.entry-form input {
+  flex: 1;
+}
+
+.entry-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
+}
+
+.entry-list li {
+  padding: var(--spacing-3);
+  background: var(--color-secondary-background);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  display: flex;
+  justify-content: space-between;
+  gap: var(--spacing-4);
+}
+
+.entry-list li time {
+  color: var(--color-text-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+}
+
+/* Hero: emerald-tinted technical banner (no flat brand fill). */
+.hero {
+  position: relative;
+  background:
+    radial-gradient(900px 360px at 90% -20%, rgba(var(--color-primary-rgb), 0.16), transparent 60%),
+    var(--color-primary-background);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xl);
+  padding: var(--spacing-10) var(--spacing-8);
+  box-shadow: var(--shadow-md);
+}
+
+.hero h2 {
+  font-size: var(--font-size-4xl);
+  margin: 0 0 var(--spacing-3) 0;
+  background: linear-gradient(120deg, var(--color-text-primary) 30%, var(--color-brand-primary));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.hero p {
+  margin: 0;
+  max-width: 60ch;
+  color: var(--color-text-secondary);
+}
+
+.feature-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--spacing-4);
+}
+
+.empty-note {
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-sm);
+}

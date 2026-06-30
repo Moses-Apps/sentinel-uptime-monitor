@@ -1,0 +1,7 @@
+{
+  "template": "fullstack-oidc",
+  "initialized_at": "2026-06-30T06:39:45Z",
+  "context_summary": "App type: hybrid. Docker images: frontend (frontend/Dockerfile), backend (backend/Dockerfile). Services: frontend (port 8080, health: /health, ingress enabled); backend (port 8080, health: /health). API: basePath=/api/v1. Dependencies: postgresql. Helm chart: helm. Validation: frontend-lint, frontend-test, backend-vet, backend-test.",
+  "template_api_version": "moses-manager.eu/v1",
+  "moses_aware": true
+}
