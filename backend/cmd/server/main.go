@@ -44,11 +44,13 @@ func main() {
 	// instead of surfacing as a runtime error when the first private endpoint
 	// is created. On a deployed pod the secret is always present (generate:
 	// hex/32), so a missing key there is fatal; in dev it is a warning.
-	if _, err := cred.NewCipherFromEnv(); err != nil {
+	credCipher, err := cred.NewCipherFromEnv()
+	if err != nil {
 		if os.Getenv("MOSES_DEPLOYED") == "1" {
 			log.Fatalf("credential encryption key invalid: %v", err)
 		}
 		log.Printf("WARN: %v — running without credential encryption (dev mode)", err)
+		credCipher = nil
 	} else {
 		log.Println("credential encryption key loaded (AES-256-GCM)")
 	}
@@ -97,11 +99,11 @@ func main() {
 	// in the database, so the engine resumes cleanly across restarts.
 	rootCtx, cancelEngine := context.WithCancel(context.Background())
 	defer cancelEngine()
-	scheduler := engine.NewScheduler(db)
+	scheduler := engine.NewScheduler(db, credCipher)
 	scheduler.Start(rootCtx)
 
 	entriesHandler := handler.NewEntriesHandler(db)
-	mux := buildMux(basePath, oidcCfg.Enabled(), entriesHandler, db)
+	mux := buildMux(basePath, oidcCfg.Enabled(), entriesHandler, db, credCipher)
 
 	// Middleware order (outermost first):
 	//   Logging -> CORS -> MosesHeaders -> OIDCAuth -> mux
@@ -155,7 +157,7 @@ func main() {
 // /health and /api/openapi.json are mounted at BOTH the canonical root
 // and the base-path alias. See ../../README.md "deployed-app path
 // contract".
-func buildMux(basePath string, oidcEnabled bool, entriesHandler *handler.EntriesHandler, db *sql.DB) *http.ServeMux {
+func buildMux(basePath string, oidcEnabled bool, entriesHandler *handler.EntriesHandler, db *sql.DB, credCipher *cred.Cipher) *http.ServeMux {
 	mux := http.NewServeMux()
 
 	// Health — canonical (K8s probe bypasses the ingress) + alias.
@@ -187,7 +189,7 @@ func buildMux(basePath string, oidcEnabled bool, entriesHandler *handler.Entries
 	mux.HandleFunc(basePath+"/api/v1/entries", entriesHandler.Entries)
 	mux.HandleFunc(basePath+"/api/v1/admin-area", handler.AdminArea)
 
-	registerSentinelRoutes(mux, basePath, db)
+	registerSentinelRoutes(mux, basePath, db, credCipher)
 
 	return mux
 }
@@ -198,10 +200,11 @@ func buildMux(basePath string, oidcEnabled bool, entriesHandler *handler.Entries
 // Lanes B/C/D replace in place. Every route requires an authenticated OIDC
 // session (gated by access.oidc.protectedPaths in moses-app.config.json).
 // Method+wildcard patterns use the Go 1.22+ ServeMux router.
-func registerSentinelRoutes(mux *http.ServeMux, basePath string, db *sql.DB) {
+func registerSentinelRoutes(mux *http.ServeMux, basePath string, db *sql.DB, credCipher *cred.Cipher) {
 	profiles := handler.NewProfilesHandler(db)
 	statusH := handler.NewStatusHandler(db)
 	endpoints := handler.NewEndpointsHandler(db)
+	credentials := handler.NewCredentialsHandler(db, credCipher)
 
 	r := func(pattern string, h http.HandlerFunc) {
 		// pattern is "METHOD /api/v1/...": splice MOSES_BASE_PATH between the
@@ -228,6 +231,13 @@ func registerSentinelRoutes(mux *http.ServeMux, basePath string, db *sql.DB) {
 	r("PUT /api/v1/endpoints/{id}", endpoints.Update)
 	r("DELETE /api/v1/endpoints/{id}", endpoints.Delete)
 	r("GET /api/v1/endpoints/{id}/checks", endpoints.Checks)
+
+	// Private-endpoint credential vault (Lane B). The password is write-only:
+	// PUT sets/rotates it (encrypted at rest), GET returns metadata only, and
+	// DELETE reverts the endpoint to public.
+	r("GET /api/v1/endpoints/{id}/credentials", credentials.Get)
+	r("PUT /api/v1/endpoints/{id}/credentials", credentials.Set)
+	r("DELETE /api/v1/endpoints/{id}/credentials", credentials.Delete)
 
 	// Notification designs + delivery (altitude 3) — Lane C.
 	notifications := handler.NewNotificationsHandler(db)
