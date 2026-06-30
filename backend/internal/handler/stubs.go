@@ -33,11 +33,6 @@ func notImplemented(owner string) http.HandlerFunc {
 
 // Lane C (notification designs + delivery) is implemented — see
 // internal/handler/notifications.go and internal/notify.
-
-// --- Lane D: platform actions -------------------------------------------
-
-// ActionsList stubs GET /api/v1/profiles/{id}/actions.
-func ActionsList(w http.ResponseWriter, r *http.Request) { emptyList(w, r) }
-
-// ActionsCreate stubs POST /api/v1/profiles/{id}/actions.
-var ActionsCreate = notImplemented("lane-d")
+//
+// Lane D (platform invocation actions, admin-gated) is implemented — see
+// internal/handler/actions.go and internal/notify/actions.go.

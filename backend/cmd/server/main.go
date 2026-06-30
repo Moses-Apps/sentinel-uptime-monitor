@@ -242,7 +242,16 @@ func registerSentinelRoutes(mux *http.ServeMux, basePath string, db *sql.DB) {
 	r("GET /api/v1/notifications", notifications.Feed)
 	r("POST /api/v1/notifications/{id}/read", notifications.MarkRead)
 
-	// Platform actions (altitude 3) — Lane D stubs.
-	r("GET /api/v1/profiles/{id}/actions", handler.ActionsList)
-	r("POST /api/v1/profiles/{id}/actions", handler.ActionsCreate)
+	// Platform actions (altitude 3) — Lane D. Admin-gated chat_prompt
+	// automations that fire on transitions only after explicit approval.
+	actions := handler.NewActionsHandler(db)
+	r("GET /api/v1/profiles/{id}/actions", actions.List)
+	r("POST /api/v1/profiles/{id}/actions", actions.Create)
+	r("POST /api/v1/profiles/{id}/actions/simulate", actions.Simulate)
+	r("GET /api/v1/actions/{id}", actions.Get)
+	r("PUT /api/v1/actions/{id}", actions.Update)
+	r("DELETE /api/v1/actions/{id}", actions.Delete)
+	r("POST /api/v1/actions/{id}/approve", actions.Approve)
+	r("POST /api/v1/actions/{id}/unapprove", actions.Unapprove)
+	r("GET /api/v1/actions/{id}/invocations", actions.Invocations)
 }

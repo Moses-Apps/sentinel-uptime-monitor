@@ -1,6 +1,60 @@
 {
   "components": {
     "schemas": {
+      "ActionInvocation": {
+        "properties": {
+          "action_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "approved_by": {
+            "description": "Snapshot of who approved the action at fire time.",
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "fired_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "invocation_ref": {
+            "description": "Platform invocation / conversation id.",
+            "type": "string"
+          },
+          "outage_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "rendered_prompt": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "invoked",
+              "failed",
+              "skipped",
+              "rate_limited",
+              "recorded",
+              "deduped",
+              "pending"
+            ],
+            "type": "string"
+          },
+          "transition": {
+            "enum": [
+              "down",
+              "up"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Check": {
         "properties": {
           "checked_at": {
@@ -391,6 +445,103 @@
         },
         "type": "object"
       },
+      "PlatformAction": {
+        "properties": {
+          "action_type": {
+            "enum": [
+              "chat_prompt"
+            ],
+            "type": "string"
+          },
+          "approved_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "approved_by": {
+            "nullable": true,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "is_admin_approved": {
+            "description": "Server-side firing gate. False until an admin approves; an unapproved action never fires.",
+            "type": "boolean"
+          },
+          "is_enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "profile_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "prompt_template": {
+            "description": "Mustache-style template over the same variable set as notifications.",
+            "type": "string"
+          },
+          "rate_limit_per_hour": {
+            "description": "Max fires per rolling hour (0 = unlimited).",
+            "type": "integer"
+          },
+          "trigger_on": {
+            "enum": [
+              "down",
+              "up"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformActionInput": {
+        "properties": {
+          "action_type": {
+            "description": "Defaults to chat_prompt.",
+            "enum": [
+              "chat_prompt"
+            ],
+            "type": "string"
+          },
+          "is_enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "prompt_template": {
+            "type": "string"
+          },
+          "rate_limit_per_hour": {
+            "description": "Defaults to 5; 0 disables the limit.",
+            "type": "integer"
+          },
+          "trigger_on": {
+            "description": "Defaults to down.",
+            "enum": [
+              "down",
+              "up"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "PreviewInput": {
         "properties": {
           "body_template": {
@@ -659,6 +810,181 @@
   },
   "openapi": "3.0.3",
   "paths": {
+    "/actions/{id}": {
+      "delete": {
+        "operationId": "deleteAction",
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "summary": "Delete a platform action"
+      },
+      "get": {
+        "operationId": "getAction",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformAction"
+                }
+              }
+            },
+            "description": "Action"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "summary": "Fetch one platform action"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "updateAction",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlatformActionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformAction"
+                }
+              }
+            },
+            "description": "Updated action (re-set to unapproved)"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "summary": "Replace an action's fields. Editing RESETS approval to false — the changed action must be re-approved."
+      }
+    },
+    "/actions/{id}/approve": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "approveAction",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformAction"
+                }
+              }
+            },
+            "description": "Approved action"
+          },
+          "403": {
+            "description": "Caller lacks the oidc-admin role"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "summary": "Admin-only: approve an action so it may fire. Records approved_by/approved_at."
+      }
+    },
+    "/actions/{id}/invocations": {
+      "get": {
+        "operationId": "listActionInvocations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ActionInvocation"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Invocation audit list"
+          }
+        },
+        "summary": "The action's audit trail of fire attempts (newest first)"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "/actions/{id}/unapprove": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "unapproveAction",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformAction"
+                }
+              }
+            },
+            "description": "Un-approved action"
+          },
+          "403": {
+            "description": "Caller lacks the oidc-admin role"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "summary": "Admin-only: revoke an action's approval so it can no longer fire."
+      }
+    },
     "/endpoints/{id}": {
       "delete": {
         "operationId": "deleteEndpoint",
@@ -1109,10 +1435,20 @@
         "operationId": "listActions",
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PlatformAction"
+                  },
+                  "type": "array"
+                }
+              }
+            },
             "description": "Platform action list"
           }
         },
-        "summary": "List a profile's platform actions (Lane D stub — returns [])"
+        "summary": "List a profile's platform actions (newest first)"
       },
       "parameters": [
         {
@@ -1127,12 +1463,61 @@
       ],
       "post": {
         "operationId": "createAction",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlatformActionInput"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
-          "501": {
-            "description": "Not implemented"
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformAction"
+                }
+              }
+            },
+            "description": "Created action (is_admin_approved=false)"
           }
         },
-        "summary": "Create a platform action (Lane D stub — 501)"
+        "summary": "Create a platform action under a profile. Always created UNAPPROVED — it cannot fire until an admin approves it."
+      }
+    },
+    "/profiles/{id}/actions/simulate": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "simulateAction",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SimulateInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Per-action fire summary"
+          }
+        },
+        "summary": "Drive the action dispatcher with a synthetic up/down transition. Only approved+enabled matching actions fire."
       }
     },
     "/profiles/{id}/endpoints": {

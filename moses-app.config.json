@@ -25,7 +25,8 @@
         "/api/v1/endpoints",
         "/api/v1/status",
         "/api/v1/notifications",
-        "/api/v1/notification-designs"
+        "/api/v1/notification-designs",
+        "/api/v1/actions"
       ],
       "publicPaths": [
         "/api/v1/public-info",
