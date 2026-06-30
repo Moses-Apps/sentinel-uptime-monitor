@@ -293,6 +293,34 @@ func isLocalRedirect(returnTo string) bool {
 	return true
 }
 
+// state-mode markers. The authorization-request `state` is prefixed with
+// one of these so the callback can classify a flow as silent vs interactive
+// EVEN WHEN its handshake cookie can no longer be matched (expired/unknown).
+// The marker is never trusted for authorization — it only chooses how to
+// PRESENT an unrecoverable handshake: a graceful silent bounce vs a hard
+// error. A genuine session is still only minted after the signed per-state
+// cookie validates and the code exchange + ID-token verification succeed.
+const (
+	stateMarkerSilent      = "s-"
+	stateMarkerInteractive = "i-"
+)
+
+// newAuthState mints a fresh CSRF `state` token carrying a leading mode
+// marker (see stateMarker* above) followed by a random nonce.
+func newAuthState(prompt string) string {
+	marker := stateMarkerInteractive
+	if prompt == "none" {
+		marker = stateMarkerSilent
+	}
+	return marker + randomURLToken(24)
+}
+
+// stateIsSilent reports whether a `state` value was minted for a silent
+// (prompt=none) flow, based on its mode marker.
+func stateIsSilent(state string) bool {
+	return strings.HasPrefix(state, stateMarkerSilent)
+}
+
 // startAuth is the shared authorization-request kickoff for both the
 // interactive and silent flows.
 func (m *Middleware) startAuth(w http.ResponseWriter, r *http.Request, prompt, returnTo string) {
@@ -302,7 +330,7 @@ func (m *Middleware) startAuth(w http.ResponseWriter, r *http.Request, prompt, r
 		return
 	}
 
-	state := randomURLToken(24)
+	state := newAuthState(prompt)
 	verifier := newCodeVerifier()
 	challenge := codeChallengeS256(verifier)
 
@@ -332,16 +360,32 @@ func (m *Middleware) startAuth(w http.ResponseWriter, r *http.Request, prompt, r
 // handleCallback completes the authorization-code exchange.
 func (m *Middleware) handleCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	state := q.Get("state")
 
-	hs, err := readStateCookie(r, m.cfg)
+	// Look up the handshake cookie keyed by THIS callback's state. Because
+	// each in-flight authorization request stores its own per-state cookie,
+	// concurrent silent-SSO probes no longer overwrite one another — every
+	// callback finds its own entry instead of racing a single shared cookie.
+	hs, err := readStateCookie(r, m.cfg, state)
 	if err != nil {
+		// No pending handshake matches this state: unknown, expired,
+		// replayed, or already consumed. For a silent (prompt=none) flow we
+		// fail GRACEFULLY — bounce back un-authenticated with the
+		// ?silent_sso=failed marker the SPA expects — rather than emitting a
+		// hard 400. Interactive flows are still rejected so genuinely
+		// invalid/replayed state cannot slip through.
+		if stateIsSilent(state) {
+			http.Redirect(w, r, appendQuery(m.silentFailDest(), "silent_sso", "failed"), http.StatusFound)
+			return
+		}
 		http.Error(w, "missing or invalid auth state", http.StatusBadRequest)
 		return
 	}
-	clearStateCookie(w, m.cfg)
+	clearStateCookie(w, m.cfg, state)
 
-	// CSRF: the `state` query param MUST equal the one we stored.
-	if subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(hs.State)) != 1 {
+	// CSRF defence-in-depth: the cookie is keyed by state and HMAC-signed, so
+	// this already holds; reject if it somehow does not.
+	if subtle.ConstantTimeCompare([]byte(state), []byte(hs.State)) != 1 {
 		http.Error(w, "auth state mismatch", http.StatusBadRequest)
 		return
 	}
@@ -462,6 +506,15 @@ func firstNonEmpty(vals ...string) string {
 }
 
 // --- URL helpers -----------------------------------------------------
+
+// silentFailDest is the safe, same-origin fallback target used when a silent
+// (prompt=none) callback cannot be matched to a stored handshake (so we have
+// no ReturnTo). It points at the app root under BasePath; the SPA reads the
+// ?silent_sso=failed marker appended by the caller and falls back to login.
+func (m *Middleware) silentFailDest() string {
+	base := strings.TrimRight(m.cfg.BasePath, "/")
+	return base + "/"
+}
 
 // route returns a handshake route as an app-absolute path (BasePath +
 // suffix).

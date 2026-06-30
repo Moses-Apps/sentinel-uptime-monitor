@@ -173,14 +173,14 @@ func TestStateCookieRoundTrip(t *testing.T) {
 	if err := setStateCookie(rec, cfg, hs); err != nil {
 		t.Fatalf("setStateCookie: %v", err)
 	}
-	set := readSetCookie(t, rec, stateCookieName)
+	set := readSetCookie(t, rec, stateCookieNameFor(cfg, hs.State))
 	if !set.HttpOnly || !set.Secure || set.SameSite != http.SameSiteLaxMode {
 		t.Errorf("state cookie attributes wrong: %+v", set)
 	}
 
 	r := httptest.NewRequest("GET", "/", nil)
-	r.AddCookie(&http.Cookie{Name: stateCookieName, Value: set.Value})
-	got, err := readStateCookie(r, cfg)
+	r.AddCookie(&http.Cookie{Name: stateCookieNameFor(cfg, hs.State), Value: set.Value})
+	got, err := readStateCookie(r, cfg, hs.State)
 	if err != nil {
 		t.Fatalf("readStateCookie: %v", err)
 	}
@@ -194,13 +194,13 @@ func TestStateCookie_TamperFails(t *testing.T) {
 	hs := &handshakeState{State: "s", CodeVerifier: "v", ReturnTo: "/"}
 	rec := httptest.NewRecorder()
 	_ = setStateCookie(rec, cfg, hs)
-	set := readSetCookie(t, rec, stateCookieName)
+	set := readSetCookie(t, rec, stateCookieNameFor(cfg, hs.State))
 
 	parts := strings.SplitN(set.Value, ".", 2)
 	tampered := parts[0] + "." + strings.Repeat("A", len(parts[1]))
 	r := httptest.NewRequest("GET", "/", nil)
-	r.AddCookie(&http.Cookie{Name: stateCookieName, Value: tampered})
-	if _, err := readStateCookie(r, cfg); err == nil {
+	r.AddCookie(&http.Cookie{Name: stateCookieNameFor(cfg, hs.State), Value: tampered})
+	if _, err := readStateCookie(r, cfg, hs.State); err == nil {
 		t.Errorf("readStateCookie accepted a tampered tag")
 	}
 }
