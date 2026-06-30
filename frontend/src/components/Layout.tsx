@@ -1,31 +1,35 @@
 import { useState } from 'react';
 import { Outlet, NavLink } from 'react-router-dom';
 import { useAuth } from '../auth/useAuth';
+import { useStatus } from '../api/hooks';
 import ThemeToggle from './ThemeToggle';
+import Icon, { type IconName } from './Icon';
+import TrafficLight from './TrafficLight';
 import './Layout.css';
 
 /**
- * App shell: a sidebar nav plus a header that always shows the live
- * auth state, so the OIDC integration is visible on every page.
+ * Sentinel app shell. The sidebar wires the three altitudes as navigation —
+ * Overview (traffic light) → Profiles (list/page) → item config drawers live
+ * inside the profile page. The header always shows the live aggregate light
+ * and the OIDC auth state, so both are visible on every screen.
  */
+const NAV: { path: string; label: string; icon: IconName; end?: boolean }[] = [
+  { path: '/', label: 'Overview', icon: 'pulse', end: true },
+  { path: '/profiles', label: 'Profiles', icon: 'layers' },
+  { path: '/account', label: 'Account', icon: 'user' },
+];
+
 export default function Layout() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const { phase, me, signIn, signOut } = useAuth();
-
-  const navItems = [
-    { path: '/', label: 'Overview', icon: '🔐' },
-    { path: '/identity', label: 'My Identity', icon: '🧑' },
-    { path: '/roles', label: 'Roles & Access', icon: '🛡️' },
-    { path: '/entries', label: 'My Entries', icon: '📝' },
-    { path: '/silent-sso', label: 'Silent SSO', icon: '👻' },
-    { path: '/how-it-works', label: 'How It Works', icon: '📚' },
-  ];
+  const authenticated = phase === 'authenticated';
+  const { data: status } = useStatus(authenticated);
 
   return (
     <div className="app-layout">
       <aside className={`sidebar ${sidebarOpen ? 'open' : 'closed'}`}>
         <div className="sidebar-header">
-          <h2>OIDC</h2>
+          <h2>Sentinel</h2>
           <button
             className="sidebar-toggle"
             onClick={() => setSidebarOpen(!sidebarOpen)}
@@ -35,36 +39,35 @@ export default function Layout() {
           </button>
         </div>
         <nav className="sidebar-nav">
-          {navItems.map((item) => (
+          {NAV.map((item) => (
             <NavLink
               key={item.path}
               to={item.path}
-              end={item.path === '/'}
+              end={item.end}
               className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
               onClick={() => {
-                /* Tap-to-dismiss on mobile: closing on nav avoids leaving
-                   the off-canvas sheet hovering over the destination page. */
-                if (window.matchMedia('(max-width: 768px)').matches) {
-                  setSidebarOpen(false);
-                }
+                if (window.matchMedia('(max-width: 768px)').matches) setSidebarOpen(false);
               }}
             >
               <span className="nav-icon" aria-hidden="true">
-                {item.icon}
+                <Icon name={item.icon} size={20} />
               </span>
               {sidebarOpen && <span className="nav-label">{item.label}</span>}
             </NavLink>
           ))}
         </nav>
+        <div className="sidebar-foot">
+          {sidebarOpen && <span className="sidebar-foot-label">Status</span>}
+          {status ? (
+            <TrafficLight light={status.light} size="sm" />
+          ) : (
+            <span className="tl-placeholder" aria-hidden="true" />
+          )}
+        </div>
       </aside>
 
-      {/* Mobile-only scrim — dismiss the off-canvas sheet on outside tap. */}
       {sidebarOpen && (
-        <div
-          className="sidebar-overlay"
-          onClick={() => setSidebarOpen(false)}
-          aria-hidden="true"
-        />
+        <div className="sidebar-overlay" onClick={() => setSidebarOpen(false)} aria-hidden="true" />
       )}
 
       <div className="main-content">
@@ -79,10 +82,8 @@ export default function Layout() {
             {sidebarOpen ? '✕' : '☰'}
           </button>
           <div>
-            <h1>Moses OIDC Relying-Party Template</h1>
-            <p className="header-subtitle">
-              App-owned OIDC via the vendored <code>oidcauth</code> BFF middleware
-            </p>
+            <h1>Sentinel</h1>
+            <p className="header-subtitle">OIDC-integrated uptime monitor</p>
           </div>
           <div className="auth-pill" role="status" aria-live="polite">
             {phase === 'loading' && <span className="pill pill-muted">Checking session…</span>}
@@ -96,9 +97,7 @@ export default function Layout() {
             )}
             {phase === 'authenticated' && me && (
               <>
-                <span className="pill pill-auth">
-                  {me.name || me.username || me.email || me.subject}
-                </span>
+                <span className="pill pill-auth">{me.name || me.username || me.email || me.subject}</span>
                 <button className="btn btn-ghost" onClick={signOut}>
                   Sign out
                 </button>
@@ -113,7 +112,7 @@ export default function Layout() {
         </main>
 
         <footer className="app-footer">
-          <p>Moses fullstack-oidc reference template · React + Go + PostgreSQL + Keycloak</p>
+          <p>Sentinel · uptime monitoring fronted by Moses OIDC · React + Go + PostgreSQL</p>
         </footer>
       </div>
     </div>

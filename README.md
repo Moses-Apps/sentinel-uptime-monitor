@@ -1,178 +1,220 @@
-# Moses OIDC Relying-Party Template (`fullstack-oidc`)
+# Sentinel — OIDC Uptime Monitor
 
-**The canonical reference app for app-owned OIDC** — a full-stack app
-that authenticates real users via OIDC, fronted by Moses (BFF pattern).
+Sentinel watches your HTTP endpoints and rolls their health into **one
+traffic light**. It is a full-stack Moses app — React frontend + Go backend
++ PostgreSQL — fronted by Moses as the OIDC relying party (BFF pattern) via
+the vendored `oidcauth` middleware.
 
-Go backend + React frontend + PostgreSQL, deployed as a multi-service
-Helm chart. The distinctive piece is the **vendored `oidcauth`
-middleware** (`backend/internal/oidcauth/`) — a self-contained,
-stdlib-only OIDC relying-party implementation that any other app can
-copy.
+This document is the **shared contract** for every lane. Ticket **SENT-1**
+(this foundation) owns the data model, the base API, the app shell, and the
+traffic-light algorithm. Lanes B/C/D extend them **additively** — they add
+migrations and fill in the stubbed routes; they do not edit the foundation's
+files.
 
-## What this demonstrates
+---
 
-App-owned OIDC is a four-link chain. This template makes every link
-visible, and the running app's **How It Works** page narrates it:
+## The three altitudes
 
-1. **Declare** — the app adds `access.oidc` + `access.roles` to
-   `moses-app.config.json`.
-2. **Inject** — the Moses platform registers a confidential Keycloak
-   client and injects the `MOSES_OIDC_*` env + a client-secret K8s
-   Secret.
-3. **Enforce** — the vendored `oidcauth` middleware runs the
-   authorization-code + PKCE BFF flow and gates protected routes.
-4. **Read** — handlers read the validated identity and the roles Moses
-   projected onto the token.
+The product is organized top-down into three altitudes, wired as navigation:
 
-Concretely the app shows:
-
-- A deployed Moses app acting as an **OIDC relying party** —
-  authorization-code flow + PKCE, confidential client, HttpOnly session
-  cookie. The browser never holds a token (BFF pattern).
-- A clear **route split**: a PUBLIC route, two PROTECTED routes, and one
-  PROTECTED + ROLE-GATED route — so a viewer can SEE the integration.
-- **Roles**: the user's `resource_access.<client>.roles` projection,
-  surfaced in the UI and enforced server-side on `/api/v1/admin-area`.
-- **Dual mode**: OIDC enforced on protected paths, while the existing
-  `X-Moses-*` trusted-header path keeps working for pod-to-pod MCP /
-  workspace-tool calls.
-- **Silent SSO**: an already-logged-into-Moses user is authenticated
-  with no visible login page (`prompt=none`, hidden iframe).
-- **Per-user data**: the `entries` table is scoped by both the
-  deploy-pinned tenant id and the authenticated OIDC subject.
-
-## The six demo pages
-
-| Page            | What it shows |
-|-----------------|---------------|
-| Overview        | The pattern + the live backend posture (OIDC enforced vs pass-through) |
-| My Identity     | The authenticated principal from the validated session (`GET /api/v1/me`) |
-| Roles & Access  | Projected roles + a role-gated route that 403s without `oidc-admin` |
-| My Entries      | Per-user data scoped to the OIDC subject (protected read/write) |
-| Silent SSO      | The `prompt=none` hidden-iframe path for the embedded case |
-| How It Works    | The full declare → inject → enforce → read walkthrough + route map |
-
-## The route surface
-
-| Route                 | Access                  | Why |
-|-----------------------|-------------------------|-----|
-| `/health`             | public (implicit)       | K8s probe — never gated |
-| `/api/openapi.json`   | public (implicit)       | Platform discovery / workspace-tool surface |
-| `/api/v1/public-info` | public (declared)       | Anonymous visitors can read the app posture |
-| `/api/v1/me`          | protected               | The validated identity |
-| `/api/v1/entries`     | protected               | Per-user data |
-| `/api/v1/admin-area`  | protected + role-gated  | Requires the `oidc-admin` app role |
-
-## Layout
+1. **Overview / Traffic light** (`/`) — the user selects profiles; ONE round
+   light aggregates the health of every endpoint in the selected profiles.
+2. **Notification Profile** (`/profiles`, `/profiles/:id`) — a named container.
+   One page per profile holds all its endpoints, per-endpoint config,
+   notification designs, and action configs.
+3. **Endpoints / Notifications / Actions** — the leaf items, edited in
+   slide-in drawers on the profile page.
 
 ```
-fullstack-oidc/
-├── backend/
-│   ├── api/openapi.json          OpenAPI spec (embedded via go:embed)
-│   ├── cmd/server/main.go        wires oidcauth into the HTTP server
-│   └── internal/
-│       ├── oidcauth/             ★ the vendored OIDC middleware
-│       ├── config/               deploy-pinned tenant identity
-│       ├── database/             PostgreSQL connection + schema
-│       ├── handler/              health, openapi, me, admin-area, entries
-│       └── middleware/           moses-headers, cors, logging
-├── frontend/
-│   └── src/
-│       ├── auth/                 useAuth hook + silentSSO helper + api client
-│       ├── components/Layout.tsx app shell + sidebar nav + auth pill
-│       └── pages/                the six demo pages
-├── helm/                         multi-service chart (+ oidc Secret)
-├── skills/                       agent skill docs
-└── moses-app.config.json         declares access.oidc + access.roles
+Overview (light)  ──selects──►  Profiles  ──contains──►  Endpoints
+                                                          Notifications
+                                                          Actions
 ```
 
-## The `oidcauth` package
+---
 
-`backend/internal/oidcauth/` is **vendored** — copy the whole directory
-into another template's `backend/internal/oidcauth/` and import it from
-that template's own module path. No third-party Go dependencies. See
-`skills/oidcauth-middleware.md` for the integration recipe.
+## Traffic-light algorithm (authoritative)
 
-## OIDC env contract
+The single source of truth lives in `backend/internal/status/trafficlight.go`
+(`status.Aggregate`). Given the **open outages** of every endpoint in the
+caller's **selected** profiles, evaluated at `now`:
 
-The platform injects these into the backend pod (see `helm/values.yaml`
-`moses.oidc` and `helm/templates/oidc-secret.yaml`):
+| Light    | Condition                                                        |
+|----------|------------------------------------------------------------------|
+| 🟢 GREEN  | No open outages.                                                 |
+| 🟡 YELLOW | At least one open outage, **all** younger than 5 minutes.        |
+| 🔴 RED    | At least one open outage that has lasted **≥ 5 minutes**.        |
 
-| Var | Purpose |
-|-----|---------|
-| `MOSES_OIDC_ISSUER` | external issuer URL — browser redirects, `iss` |
-| `MOSES_OIDC_INTERNAL_ISSUER` | in-cluster issuer — JWKS, token exchange |
-| `MOSES_OIDC_CLIENT_ID` | confidential client id |
-| `MOSES_OIDC_CLIENT_SECRET` | confidential client secret (K8s Secret) |
-| `MOSES_OIDC_AUDIENCE` | expected `aud` (defaults to client id) |
-| `MOSES_OIDC_PROTECTED_PATHS` | gated path prefixes |
-| `MOSES_OIDC_PUBLIC_PATHS` | always-public path prefixes |
-| `MOSES_OIDC_COOKIE_SECRET` | session-cookie HMAC key (K8s Secret) |
+- The threshold is `status.RedThreshold = 5 * time.Minute`.
+- An empty set is GREEN — the intentional empty state (nothing selected /
+  nothing down).
+- Only **open** outages (`outages.is_open = true`) and only endpoints in
+  **selected** profiles (`profiles.is_selected = true`) contribute.
 
-The two sensitive values (client secret, cookie HMAC key) come from the
-`-oidc` Secret rendered by `helm/templates/oidc-secret.yaml` and are
-consumed via `secretKeyRef` — they are never plaintext in the
-Deployment manifest.
+The engine (Lane B) is responsible for opening an outage when an endpoint goes
+down and closing it on recovery; the light is derived from that state.
 
-When the OIDC vars are absent the middleware runs in **pass-through
-mode** — public routes and the header-trust path still work; browser
-requests are not redirected.
+---
 
-## Config — `moses-app.config.json`
+## Data model (PostgreSQL, snake_case)
 
-```json
-"access": {
-  "mode": "tenant",
-  "roles": ["oidc-admin", "oidc-member"],
-  "oidc": {
-    "mode": "moses-oidc",
-    "protectedPaths": ["/api/v1/me", "/api/v1/entries", "/api/v1/admin-area"],
-    "publicPaths": ["/api/v1/public-info", "/health", "/api/openapi.json"]
-  }
-}
+Owned by SENT-1 via numbered, **idempotent, re-runnable** migrations in
+`backend/internal/database/migrations/`. They are tracked in
+`schema_migrations` and also written with `IF NOT EXISTS` / guarded
+`CREATE TYPE`, so a re-run is a no-op. **Lanes B/C/D add higher-numbered
+files; they never edit `0001`–`0004`.**
+
+Every `profiles` row is scoped by `tenant_id` (the deploy-pinned
+`MOSES_TENANT_ID`) **and** `owner_user_id` (the OIDC subject). Child tables
+inherit that scope through their `profile_id` foreign key.
+
+| Migration | Tables |
+|-----------|--------|
+| `0001_profiles.sql` | `profiles` |
+| `0002_endpoints.sql` | `endpoints`, `endpoint_credentials` |
+| `0003_checks_outages.sql` | `checks`, `outages` |
+| `0004_notifications_actions.sql` | `notification_designs`, `platform_actions` |
+
+```
+profiles(id uuid pk, tenant_id, owner_user_id, name, description, color,
+         is_selected bool default false, created_at, updated_at)
+
+endpoints(id, profile_id fk→profiles, name, kind enum[public,private], url,
+          method, expected_status_codes int[], expected_body_regex null,
+          interval_seconds default 60, timeout_seconds default 10,
+          request_headers jsonb, is_enabled bool default true,
+          created_at, updated_at)
+
+endpoint_credentials(id, endpoint_id fk→endpoints UNIQUE,
+          auth_type enum[keycloak_password], keycloak_issuer,
+          keycloak_client_id, username,
+          secret_ciphertext bytea, secret_nonce bytea,   -- AES-256-GCM at rest
+          token_cache jsonb null, created_at, updated_at)
+
+checks(id, endpoint_id fk→endpoints, checked_at, status enum[up,down],
+       status_code, latency_ms, error)                   -- append-only series
+
+outages(id, endpoint_id fk→endpoints, started_at, ended_at null,
+        is_open bool)                                     -- derived; one open per endpoint
+
+notification_designs(id, profile_id fk→profiles, name,
+        channel enum[email,webhook,in_app], subject_template, body_template,
+        trigger_on enum[down,up,both], target jsonb, is_enabled,
+        created_at, updated_at)
+
+platform_actions(id, profile_id fk→profiles, name, action_type default chat_prompt,
+        prompt_template, trigger_on enum[down,up], is_admin_approved bool default false,
+        approved_by, approved_at, is_enabled, created_at, updated_at)
 ```
 
-`access.roles` is the role vocabulary a tenant admin maps users into;
-Moses projects the mapping into `resource_access.<client>.roles` on the
-token. The Helm chart's `moses.oidc.protectedPaths` /
-`moses.oidc.publicPaths` mirror the `access.oidc` lists.
+Foreign keys cascade on delete: removing a profile removes its endpoints,
+credentials, checks, outages, notification designs, and actions.
 
-Declaring runtime secrets — see [skills/secrets-tutorial.md](skills/secrets-tutorial.md).
+### Credential encryption
 
-## Build & test
+`endpoint_credentials.secret_ciphertext` / `secret_nonce` are sealed with
+**AES-256-GCM**. The 32-byte key comes only from the `SENTINEL_CRED_KEY` app
+secret (declared in `moses-app.config.json` → `secrets.external[]`, generated
+by the platform, injected as an env var — never hardcoded). The helper is
+`backend/internal/cred` (`cred.NewCipherFromEnv()`, `Encrypt`, `Decrypt`);
+Lane B uses it to seal a private endpoint's Keycloak password before writing
+the row, and to open it when minting a token. The backend validates the key at
+startup (fatal on a deployed pod when missing).
+
+---
+
+## API contract
+
+All routes are under `/api/v1`, mounted once under `MOSES_BASE_PATH`. **Every
+route requires an authenticated OIDC session except `/health`** (and the
+always-public `/api/v1/public-info`). Handlers are thin: validate → query →
+encode. Errors use a stable `{"error": "<code>"}` envelope; 501 stubs add
+`{"owner": "<lane>"}`.
+
+### Implemented now (SENT-1)
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `/health` | Liveness (public, root + base-path). |
+| `GET` | `/api/v1/public-info` | OIDC posture + role vocabulary (public). |
+| `GET` | `/api/v1/me` | The authenticated identity. |
+| `GET` | `/api/v1/status` | Overview traffic light (see algorithm above). |
+| `GET` | `/api/v1/profiles` | List the caller's profiles. |
+| `POST` | `/api/v1/profiles` | Create a profile. `{name, description?, color?}` |
+| `GET` | `/api/v1/profiles/{id}` | Fetch one profile. |
+| `PUT` | `/api/v1/profiles/{id}` | Rename / re-describe / re-color. |
+| `DELETE` | `/api/v1/profiles/{id}` | Delete (cascades). |
+| `POST` | `/api/v1/profiles/{id}/select` | Toggle `is_selected`. |
+
+### Stubbed for downstream lanes (stable shapes today)
+
+Collection `GET`s return `[]`; writes / item routes return `501
+{"error":"not_implemented","owner":"<lane>"}`. Replacing a stub means deleting
+it in `backend/internal/handler/stubs.go` and registering the real handler in
+`registerSentinelRoutes` (`cmd/server/main.go`) — **the paths and shapes do not
+change**.
+
+| Method | Path | Owner | Stub response |
+|--------|------|-------|---------------|
+| `GET` | `/api/v1/profiles/{id}/endpoints` | Lane B | `[]` |
+| `POST` | `/api/v1/profiles/{id}/endpoints` | Lane B | `501` |
+| `GET`/`PUT`/`DELETE` | `/api/v1/endpoints/{id}` | Lane B | `501` |
+| `GET` | `/api/v1/endpoints/{id}/checks` | Lane B | `[]` |
+| `GET` | `/api/v1/profiles/{id}/notifications` | Lane C | `[]` |
+| `POST` | `/api/v1/profiles/{id}/notifications` | Lane C | `501` |
+| `GET` | `/api/v1/profiles/{id}/actions` | Lane D | `[]` |
+| `POST` | `/api/v1/profiles/{id}/actions` | Lane D | `501` |
+
+The OpenAPI document (`backend/api/openapi.json`, served at
+`/api/openapi.json`) describes every route above and is the source of truth for
+the workspace-tool registration.
+
+---
+
+## Authentication
+
+Sentinel declares `access.oidc.mode: "moses-oidc"` in `moses-app.config.json`.
+The platform provisions a per-tenant Keycloak realm + confidential client and
+injects `MOSES_OIDC_*`; the vendored `backend/internal/oidcauth` middleware
+runs the authorization-code + PKCE BFF flow, holds an HttpOnly session cookie
+(the browser never sees a token), and gates `access.oidc.protectedPaths`. An
+already-logged-into-Moses user is authenticated silently (`prompt=none`, hidden
+iframe — `frontend/src/auth/silentSSO.ts`). The trusted `X-Moses-*` pod-to-pod
+header path keeps working in parallel for MCP / workspace-tool calls.
+
+`GET /api/v1/me` exposes the current user; `is_app_admin` (the `oidc-admin`
+role) gates admin-only concerns such as approving platform actions.
+
+---
+
+## Frontend
+
+React 19 + Vite + TanStack Query. The design system lives in
+`frontend/src/styles/theme.css` — **all color/type/spacing are CSS variables**
+(no hardcoded hex in components), with green/amber/red reserved strictly for
+the traffic-light semantics. The data layer is canonical Moses: reads are
+`useQuery`, writes are `useMutation` + invalidation (`src/api/hooks.ts`), all
+fetches use **relative paths** so the subpath proxy works. Reusable building
+blocks downstream UI inherits:
+
+- `components/TrafficLight.tsx` — the signature lamp (altitude 1).
+- `components/Drawer.tsx` — accessible slide-in for item config (altitude 3).
+- `components/Icon.tsx` — the bespoke SVG icon set.
+
+---
+
+## Deploy & develop
+
+Deployment is driven by `moses-app.config.json` (hybrid app: `frontend` +
+`backend` images, PostgreSQL dependency, validation commands). Commit + push
+triggers build → Helm deploy → `/health` check.
 
 ```bash
-cd backend  && go build ./... && go test ./...
-cd frontend && npm install && npm run build && npm test
-helm lint helm
+# Backend
+cd backend && go vet ./... && go test ./...
+
+# Frontend
+cd frontend && npm install --include=dev && npm run lint && NODE_ENV=test npm test && npm run build
 ```
 
-## Running standalone (without Moses)
-
-```bash
-# Backend (terminal 1)
-cd backend && go run cmd/server/main.go
-# No MOSES_OIDC_* env -> oidcauth runs in pass-through mode.
-
-# Frontend (terminal 2)
-cd frontend && npm install && npm run dev
-# Access: http://localhost:3000 (Vite proxy -> backend:8080)
-
-# Helm, standalone:
-helm install oidc-demo helm \
-  --set postgresql.auth.password=$(openssl rand -hex 24)
-```
-
-## SameSite
-
-The session cookie is `SameSite=Lax` — see the rationale in the
-`sessionSameSite` doc comment in `backend/internal/oidcauth/session.go`.
-
-## Deploying via Moses
-
-An agent runs `moses_init_repo(template="fullstack-oidc")` to scaffold a
-new project from this template. On agent completion the platform builds
-both images in-cluster, deploys the multi-service Helm chart, registers a
-confidential Keycloak client (because `access.oidc` is declared), and
-injects the `MOSES_OIDC_*` env. The app then enforces OIDC with zero
-further configuration.
+Migrations run automatically at backend startup (`database.Migrate`).

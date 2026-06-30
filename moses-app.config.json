@@ -1,8 +1,8 @@
 {
-  "name": "fullstack-oidc-instance",
+  "name": "sentinel-uptime-monitor",
   "version": "1.0.0",
-  "displayName": "Moses OIDC Relying-Party Template",
-  "description": "Reference full-stack app that acts as an OIDC relying party fronted by Moses (BFF pattern) using the vendored oidcauth middleware. React frontend + Go backend + PostgreSQL.",
+  "displayName": "Sentinel — Uptime Monitor",
+  "description": "OIDC-integrated uptime monitor. Group endpoints into notification profiles; one Overview traffic light aggregates their health (green/yellow/red). React frontend + Go backend + PostgreSQL, fronted by Moses as OIDC relying party.",
   "appType": "hybrid",
   "entrypoint": "index.html",
   "templateApiVersion": "moses-manager.eu/v1",
@@ -20,7 +20,10 @@
       "protectedPaths": [
         "/api/v1/me",
         "/api/v1/entries",
-        "/api/v1/admin-area"
+        "/api/v1/admin-area",
+        "/api/v1/profiles",
+        "/api/v1/endpoints",
+        "/api/v1/status"
       ],
       "publicPaths": [
         "/api/v1/public-info",
@@ -28,6 +31,17 @@
         "/api/openapi.json"
       ]
     }
+  },
+  "secrets": {
+    "external": [
+      {
+        "key": "sentinel_cred_key",
+        "envVar": "SENTINEL_CRED_KEY",
+        "description": "AES-256-GCM key for encrypting private-endpoint credentials at rest.",
+        "required": true,
+        "generate": { "type": "hex", "bytes": 32 }
+      }
+    ]
   },
   "skills": [
     "skills/oidc-overview.md",

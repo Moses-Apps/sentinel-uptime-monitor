@@ -9,21 +9,21 @@ import (
 // buildMux must mount /health at the canonical root regardless of
 // base path (the K8s probe bypasses the ingress).
 func TestBuildMux_HealthCanonical(t *testing.T) {
-	mux := buildMux("/apps/t/s", false, nil)
+	mux := buildMux("/apps/t/s", false, nil, nil)
 
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/health", nil))
 	if rec.Code != 200 {
 		t.Errorf("canonical /health status = %d, want 200", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "fullstack-oidc") {
+	if !strings.Contains(rec.Body.String(), "sentinel-uptime-monitor") {
 		t.Errorf("/health body = %q", rec.Body.String())
 	}
 }
 
 // /health is also reachable under the base-path alias.
 func TestBuildMux_HealthBasePathAlias(t *testing.T) {
-	mux := buildMux("/apps/t/s", false, nil)
+	mux := buildMux("/apps/t/s", false, nil, nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/apps/t/s/health", nil))
 	if rec.Code != 200 {
@@ -34,7 +34,7 @@ func TestBuildMux_HealthBasePathAlias(t *testing.T) {
 // The OpenAPI spec is served at the canonical root for platform
 // discovery.
 func TestBuildMux_OpenAPICanonical(t *testing.T) {
-	mux := buildMux("", false, nil)
+	mux := buildMux("", false, nil, nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/openapi.json", nil))
 	if rec.Code != 200 {
@@ -47,7 +47,7 @@ func TestBuildMux_OpenAPICanonical(t *testing.T) {
 
 // public-info is served under MOSES_BASE_PATH and reports the OIDC flag.
 func TestBuildMux_PublicInfo(t *testing.T) {
-	mux := buildMux("/apps/t/s", true, nil)
+	mux := buildMux("/apps/t/s", true, nil, nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/apps/t/s/api/v1/public-info", nil))
 	if rec.Code != 200 {
@@ -63,7 +63,7 @@ func TestBuildMux_PublicInfo(t *testing.T) {
 // the route un-gated) must 403 — AdminArea independently enforces the
 // app role, it does not trust the middleware alone.
 func TestBuildMux_AdminAreaRegistered(t *testing.T) {
-	mux := buildMux("/apps/t/s", true, nil)
+	mux := buildMux("/apps/t/s", true, nil, nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/apps/t/s/api/v1/admin-area", nil))
 	if rec.Code != 403 {
@@ -71,5 +71,44 @@ func TestBuildMux_AdminAreaRegistered(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "oidc-admin") {
 		t.Errorf("admin-area 403 body should name the required role, got %q", rec.Body.String())
+	}
+}
+
+// The Sentinel status route is registered under MOSES_BASE_PATH and gates
+// on the authenticated identity: with no Identity in context it returns 401
+// (before any DB access), proving the route exists and is auth-gated.
+func TestBuildMux_StatusRequiresAuth(t *testing.T) {
+	mux := buildMux("/apps/t/s", true, nil, nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/apps/t/s/api/v1/status", nil))
+	if rec.Code != 401 {
+		t.Errorf("status (no identity) = %d, want 401", rec.Code)
+	}
+}
+
+// A stubbed downstream-lane route is registered and returns 501 with the
+// stable not_implemented shape naming the owning lane.
+func TestBuildMux_EndpointsCreateStub(t *testing.T) {
+	mux := buildMux("/apps/t/s", true, nil, nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/apps/t/s/api/v1/profiles/abc/endpoints", nil))
+	if rec.Code != 501 {
+		t.Errorf("endpoints create stub status = %d, want 501", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "not_implemented") {
+		t.Errorf("stub body = %q, want not_implemented", rec.Body.String())
+	}
+}
+
+// A collection stub returns an empty JSON array (a valid empty state).
+func TestBuildMux_NotificationsListStub(t *testing.T) {
+	mux := buildMux("/apps/t/s", true, nil, nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/apps/t/s/api/v1/profiles/abc/notifications", nil))
+	if rec.Code != 200 {
+		t.Errorf("notifications list stub status = %d, want 200", rec.Code)
+	}
+	if strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Errorf("notifications list stub body = %q, want []", rec.Body.String())
 	}
 }

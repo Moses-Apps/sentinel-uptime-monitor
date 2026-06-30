@@ -1,109 +1,134 @@
+import type { CSSProperties } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../auth/useAuth';
+import { useProfiles, useStatus } from '../api/hooks';
+import TrafficLight, { trafficLightLabel } from '../components/TrafficLight';
+import Icon from '../components/Icon';
 import './pages.css';
 
 /**
- * Landing page. Explains what app-owned OIDC is and shows the live
- * backend posture (OIDC enforced vs pass-through) read from the always-
- * public /api/v1/public-info route — so even an anonymous visitor SEES
- * the integration before signing in.
+ * Overview — altitude 1. ONE traffic light aggregates the health of every
+ * endpoint in the user's SELECTED profiles. Green = all up, amber = an active
+ * outage under 5 minutes, red = an active outage 5 minutes or longer. The
+ * empty state (nothing selected) is intentional, not a blank.
  */
 export default function OverviewPage() {
-  const { info, phase, me } = useAuth();
+  const { phase, signIn } = useAuth();
+  const authenticated = phase === 'authenticated';
+  const { data: status } = useStatus(authenticated);
+  const { data: profiles } = useProfiles(authenticated);
+
+  if (phase === 'loading') {
+    return (
+      <div className="page">
+        <p className="empty-note">Checking your session…</p>
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <div className="page">
+        <section className="hero hero-center">
+          <TrafficLight light="green" size="lg" live={false} />
+          <h2>Watch every endpoint from one light</h2>
+          <p>
+            Sentinel groups your endpoints into notification profiles and rolls
+            their health into a single traffic light. Sign in with Moses to set
+            up your first profile.
+          </p>
+          <button className="btn btn-primary" onClick={signIn}>
+            Sign in with Moses
+          </button>
+        </section>
+      </div>
+    );
+  }
+
+  const selected = (profiles ?? []).filter((p) => p.is_selected);
+  const light = status?.light ?? 'green';
 
   return (
     <div className="page">
-      <section className="hero">
-        <h2>App-owned OIDC, demonstrated end-to-end</h2>
-        <p>
-          This reference app is an OIDC relying party fronted by Moses (the
-          BFF pattern). It declares <code>access.oidc</code> in its config;
-          the platform auto-provisions a Keycloak client and injects the
-          credentials; the vendored <code>oidcauth</code> middleware enforces
-          auth; and the app reads the user identity and their projected roles.
-        </p>
-      </section>
-
-      <section className="card">
-        <h3>Live backend posture</h3>
-        {info ? (
-          <p>
-            Backend <strong>{info.app}</strong> reports OIDC enforcement is{' '}
-            {info.oidc_enabled ? (
-              <span className="badge badge-protected">enabled</span>
-            ) : (
-              <span className="badge badge-public">pass-through</span>
-            )}
-            . This was read from the always-public{' '}
-            <code>/api/v1/public-info</code> route — no session required.
-            {!info.oidc_enabled && (
-              <>
-                {' '}
-                Pass-through means the <code>MOSES_OIDC_*</code> env vars are
-                absent (a standalone <code>helm install</code>, or a deploy
-                where the platform did not inject OIDC). Public routes and the
-                pod-to-pod header path still work; browser requests are not
-                redirected.
-              </>
-            )}
+      <section className={`overview-hero tl-banner-${light}`}>
+        <TrafficLight light={light} size="lg" live />
+        <div className="overview-hero-copy">
+          <p className="eyebrow">System status</p>
+          <h2>{trafficLightLabel[light]}</h2>
+          <p className="overview-sub">
+            Aggregated across {status?.selected_profiles ?? selected.length} selected{' '}
+            {pluralize(status?.selected_profiles ?? selected.length, 'profile')} ·{' '}
+            {status?.total_endpoints ?? 0} {pluralize(status?.total_endpoints ?? 0, 'endpoint')} watched
           </p>
-        ) : (
-          <p className="empty-note">Loading backend metadata…</p>
-        )}
-      </section>
-
-      <section className="card">
-        <h3>Your status</h3>
-        {phase === 'loading' && <p className="empty-note">Checking your session…</p>}
-        {phase === 'anonymous' && (
-          <div className="banner banner-warn">
-            You are not signed in. Use the “Sign in with Moses” button in the
-            header, or visit the <strong>Silent SSO</strong> page to see the
-            invisible login path.
-          </div>
-        )}
-        {phase === 'authenticated' && me && (
-          <div className="banner banner-ok">
-            Signed in as <strong>{me.name || me.username || me.subject}</strong>.
-            Open <strong>My Identity</strong> to inspect the validated token
-            projection, or <strong>Roles &amp; Access</strong> to see
-            authorization in action.
-          </div>
-        )}
-      </section>
-
-      <section className="card">
-        <h3>What each page shows</h3>
-        <div className="feature-grid">
-          <div>
-            <h4>🧑 My Identity</h4>
-            <p className="empty-note">
-              The principal from the validated session — subject, email, name,
-              and how it was authenticated.
-            </p>
-          </div>
-          <div>
-            <h4>🛡️ Roles &amp; Access</h4>
-            <p className="empty-note">
-              Roles projected from <code>resource_access.&lt;client&gt;.roles</code>,
-              and a role-gated route that 403s without the right role.
-            </p>
-          </div>
-          <div>
-            <h4>📝 My Entries</h4>
-            <p className="empty-note">
-              Per-user data scoped to the authenticated OIDC subject — a
-              protected read/write route.
-            </p>
-          </div>
-          <div>
-            <h4>👻 Silent SSO</h4>
-            <p className="empty-note">
-              The <code>prompt=none</code> hidden-iframe path for the embedded
-              case — no visible login page.
-            </p>
-          </div>
         </div>
+      </section>
+
+      <section className="stat-grid">
+        <Stat icon="layers" label="Selected profiles" value={status?.selected_profiles ?? selected.length} />
+        <Stat icon="globe" label="Endpoints watched" value={status?.total_endpoints ?? 0} />
+        <Stat icon="signal" label="Open outages" value={status?.open_outages ?? 0} tone={(status?.open_outages ?? 0) > 0 ? 'down' : 'up'} />
+      </section>
+
+      <section className="card">
+        <div className="card-head">
+          <h3>Selected profiles</h3>
+          <Link className="btn btn-secondary btn-sm" to="/profiles">
+            Manage profiles <Icon name="chevron" size={16} />
+          </Link>
+        </div>
+        {selected.length === 0 ? (
+          <div className="empty-state">
+            <Icon name="layers" size={28} />
+            <p className="empty-title">No profiles selected</p>
+            <p className="empty-note">
+              Select a profile to include it in the light above. Nothing selected
+              means nothing to watch — Sentinel reports green.
+            </p>
+            <Link className="btn btn-primary btn-sm" to="/profiles">
+              Go to profiles
+            </Link>
+          </div>
+        ) : (
+          <ul className="profile-chips">
+            {selected.map((p) => (
+              <li key={p.id}>
+                <Link to={`/profiles/${p.id}`} className="profile-chip" style={{ '--chip': p.color } as CSSProperties}>
+                  <span className="profile-chip-dot" />
+                  {p.name}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
     </div>
   );
+}
+
+function Stat({
+  icon,
+  label,
+  value,
+  tone,
+}: {
+  icon: 'layers' | 'globe' | 'signal';
+  label: string;
+  value: number;
+  tone?: 'up' | 'down';
+}) {
+  return (
+    <div className={`stat ${tone ? `stat-${tone}` : ''}`}>
+      <span className="stat-icon">
+        <Icon name={icon} size={20} />
+      </span>
+      <div>
+        <p className="stat-value">{value}</p>
+        <p className="stat-label">{label}</p>
+      </div>
+    </div>
+  );
+}
+
+function pluralize(n: number, word: string): string {
+  return n === 1 ? word : `${word}s`;
 }

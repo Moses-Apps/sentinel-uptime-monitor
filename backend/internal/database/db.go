@@ -102,9 +102,11 @@ func Connect(cfg Config) (*sql.DB, error) {
 	return nil, fmt.Errorf("failed to connect to database after %d attempts: %w", maxRetries, err)
 }
 
-// Migrate runs schema migrations. The `entries` table is owned per
-// tenant AND per OIDC subject — the demo shows that an authenticated
-// user's data is scoped to their identity.
+// Migrate runs schema migrations. The template's `entries` table is owned
+// per tenant AND per OIDC subject; the Sentinel data model (profiles,
+// endpoints, checks, outages, notification_designs, platform_actions) is
+// applied by the numbered, idempotent, re-runnable migrations in
+// migrations/*.sql (see migrations.go).
 func Migrate(db *sql.DB) error {
 	schema := `
 		CREATE TABLE IF NOT EXISTS entries (
@@ -118,8 +120,10 @@ func Migrate(db *sql.DB) error {
 		CREATE INDEX IF NOT EXISTS idx_entries_tenant ON entries(tenant_id);
 		CREATE INDEX IF NOT EXISTS idx_entries_owner ON entries(tenant_id, owner_sub);
 	`
-	_, err := db.Exec(schema)
-	return err
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	return runSentinelMigrations(db)
 }
 
 func getEnv(key, fallback string) string {

@@ -87,7 +87,7 @@ func AdminArea(w http.ResponseWriter, r *http.Request) {
 func PublicInfo(oidcEnabled bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		resp := map[string]any{
-			"app":          "fullstack-oidc",
+			"app":          "sentinel-uptime-monitor",
 			"oidc_enabled": oidcEnabled,
 			// known_roles echoes the app's declared role vocabulary so
 			// the public landing page can explain authorization before

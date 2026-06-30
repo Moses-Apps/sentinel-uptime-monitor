@@ -1,59 +1,71 @@
 /* =============================================================================
-   Moses design system — fullstack-showcase
-   Aligned with the platform Moses Color System (coding-standards/MOSES_COLOR_SYSTEM.md):
-   emerald-green brand, coral-red CTA/focus, three-tier background hierarchy,
-   dark-mode default with a [data-theme="light"] override, WCAG 2.1 AA.
+   Sentinel — design system
+   Mood: a calm operations command center. Signal-clear status over a deep
+   ink-navy field; one luminous azure "scan beam" as the brand accent, with
+   green / amber / red reserved STRICTLY for the traffic-light semantics so a
+   status reads at a glance. Mono for data (URLs, IDs, latencies).
 
-   Theme is driven by the `data-theme` attribute on <html> (set by ThemeToggle +
-   the no-flash init script in index.html), with a prefers-color-scheme fallback
-   for no-JS. All colors live here; components consume the tokens.
+   Every color is a CSS variable — components never hardcode hex. Theme is
+   driven by `data-theme` on <html> (ThemeToggle + the no-flash init in
+   index.html), with a prefers-color-scheme fallback for no-JS.
    ============================================================================= */
 
 :root {
   color-scheme: dark;
 
-  /* ---- Brand (emerald) + accent (coral) — dark mode ---- */
-  --color-brand-primary: #34D399;
-  --color-brand-primary-hover: #10B981;
-  --color-brand-primary-button: #059669;
-  --color-brand-primary-light: rgba(52, 211, 153, 0.14);
-  --color-accent-cta: #EF4444;
-  --color-accent-cta-hover: #DC2626;
+  /* ---- Brand: azure scan-beam (distinct from any status hue) ---- */
+  --color-brand-primary: #38BDF8;
+  --color-brand-primary-hover: #7DD3FC;
+  --color-brand-primary-button: #0EA5E9;
+  --color-brand-primary-light: rgba(56, 189, 248, 0.14);
+  --color-accent-cta: #8B7CFF;       /* violet — focus + secondary CTA */
+  --color-accent-cta-hover: #A78BFA;
 
-  /* ---- Three-tier background hierarchy + elevation ---- */
-  --color-page-background: #0F0F0F;
-  --color-primary-background: #1A1A1A;   /* cards / elevated surfaces */
-  --color-secondary-background: #242424; /* inputs / code / nested */
-  --color-bg-elevated: #2A2A2A;          /* modals / popovers */
-  --color-bg-hover: rgba(255, 255, 255, 0.04);
+  /* ---- Three-tier ink-navy background hierarchy + elevation ---- */
+  --color-page-background: #0A0F1E;
+  --color-primary-background: #111829;   /* cards / elevated surfaces */
+  --color-secondary-background: #182135; /* inputs / code / nested */
+  --color-bg-elevated: #1F2A41;          /* modals / drawers / popovers */
+  --color-bg-hover: rgba(125, 211, 252, 0.06);
 
   /* ---- Text hierarchy ---- */
-  --color-text-primary: #FAFAFA;
-  --color-text-secondary: #C9CDD4;
-  --color-text-tertiary: #9AA0A8;
+  --color-text-primary: #F2F6FC;
+  --color-text-secondary: #B7C2D8;
+  --color-text-tertiary: #7E8AA6;
 
   /* ---- Borders ---- */
-  --color-border-subtle: #2B2B2B;
-  --color-border: #2B2B2B;
-  --color-border-strong: #444444;
+  --color-border-subtle: #212B43;
+  --color-border: #212B43;
+  --color-border-strong: #38455F;
 
-  /* ---- Semantic ---- */
-  --color-success: #34D399;
-  --color-success-bg: rgba(52, 211, 153, 0.14);
-  --color-warning: #FBBF24;
-  --color-warning-bg: rgba(251, 191, 36, 0.14);
-  --color-danger: #F87171;
-  --color-danger-bg: rgba(248, 113, 113, 0.14);
+  /* ---- Status / traffic-light (THE semantic core) ---- */
+  --status-up: #34D399;
+  --status-up-bg: rgba(52, 211, 153, 0.14);
+  --status-up-rgb: 52, 211, 153;
+  --status-warn: #FBBF24;
+  --status-warn-bg: rgba(251, 191, 36, 0.14);
+  --status-warn-rgb: 251, 191, 36;
+  --status-down: #F87171;
+  --status-down-bg: rgba(248, 113, 113, 0.14);
+  --status-down-rgb: 248, 113, 113;
+
+  /* ---- Semantic (aliased to status + brand) ---- */
+  --color-success: var(--status-up);
+  --color-success-bg: var(--status-up-bg);
+  --color-warning: var(--status-warn);
+  --color-warning-bg: var(--status-warn-bg);
+  --color-danger: var(--status-down);
+  --color-danger-bg: var(--status-down-bg);
   --color-info: #60A5FA;
   --color-info-bg: rgba(96, 165, 250, 0.14);
 
   /* ---- RGB channels for rgba() composition ---- */
-  --color-primary-rgb: 52, 211, 153;
-  --color-accent-rgb: 239, 68, 68;
-  --color-surface-rgb: 26, 26, 26;
-  --color-page-rgb: 15, 15, 15;
+  --color-primary-rgb: 56, 189, 248;
+  --color-accent-rgb: 139, 124, 255;
+  --color-surface-rgb: 17, 24, 41;
+  --color-page-rgb: 10, 15, 30;
 
-  /* ---- Legacy aliases (existing component CSS uses these names) ---- */
+  /* ---- Legacy aliases (shared component CSS uses these names) ---- */
   --color-primary: var(--color-brand-primary);
   --color-primary-hover: var(--color-brand-primary-hover);
   --color-primary-light: var(--color-brand-primary-light);
@@ -63,15 +75,14 @@
   --color-error: var(--color-danger);
   --error-surface-bg: var(--color-danger-bg);
   --error-surface-text: var(--color-danger);
-  /* code blocks: terminal-dark in both themes */
-  --code-block-bg: #141414;
-  --code-block-text: #E6E6E6;
+  --code-block-bg: #0C1322;
+  --code-block-text: #DCE6F5;
 
-  /* ---- Atmosphere (background texture + glow) ---- */
-  --atmos-dot: rgba(255, 255, 255, 0.035);
-  --atmos-glow: radial-gradient(900px 520px at 88% -8%, rgba(52, 211, 153, 0.10), transparent 60%),
-                radial-gradient(760px 480px at 6% 6%, rgba(96, 165, 250, 0.06), transparent 55%);
-  --surface-glass: rgba(20, 20, 20, 0.72);
+  /* ---- Atmosphere (scan-beam glow + fine grid) ---- */
+  --atmos-dot: rgba(125, 211, 252, 0.04);
+  --atmos-glow: radial-gradient(1000px 560px at 86% -10%, rgba(56, 189, 248, 0.12), transparent 60%),
+                radial-gradient(720px 460px at 4% 4%, rgba(139, 124, 255, 0.08), transparent 55%);
+  --surface-glass: rgba(13, 19, 34, 0.72);
 
   /* ---- Typography ---- */
   --font-display: 'Sora', system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -101,12 +112,12 @@
   /* ---- Radius ---- */
   --radius-sm: 6px; --radius-md: 10px; --radius-lg: 16px; --radius-xl: 22px;
 
-  /* ---- Shadows (deep for OLED dark) ---- */
+  /* ---- Shadows (deep for the ink field) ---- */
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
   --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.45);
   --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.55);
-  --shadow-xl: 0 28px 64px rgba(0, 0, 0, 0.6);
-  --shadow-glow: 0 0 0 1px rgba(52, 211, 153, 0.25), 0 10px 40px rgba(52, 211, 153, 0.12);
+  --shadow-xl: 0 28px 64px rgba(0, 0, 0, 0.62);
+  --shadow-glow: 0 0 0 1px rgba(56, 189, 248, 0.25), 0 10px 40px rgba(56, 189, 248, 0.14);
 
   /* ---- Motion ---- */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
@@ -119,69 +130,78 @@
 [data-theme="light"] {
   color-scheme: light;
 
-  --color-brand-primary: #1A7D48;
-  --color-brand-primary-hover: #177245;
-  --color-brand-primary-button: #1A7D48;
-  --color-brand-primary-light: rgba(26, 125, 72, 0.10);
-  --color-accent-cta: #DC2626;
-  --color-accent-cta-hover: #B91C1C;
+  --color-brand-primary: #0369A1;
+  --color-brand-primary-hover: #0284C7;
+  --color-brand-primary-button: #0369A1;
+  --color-brand-primary-light: rgba(3, 105, 161, 0.10);
+  --color-accent-cta: #6D5CE6;
+  --color-accent-cta-hover: #5B49D6;
 
-  --color-page-background: #F7FAF8;
+  --color-page-background: #F4F7FB;
   --color-primary-background: #FFFFFF;
-  --color-secondary-background: #EEF3EF;
+  --color-secondary-background: #EBF1F7;
   --color-bg-elevated: #FFFFFF;
-  --color-bg-hover: rgba(0, 0, 0, 0.035);
+  --color-bg-hover: rgba(3, 105, 161, 0.05);
 
-  --color-text-primary: #14201A;
-  --color-text-secondary: #475247;
-  --color-text-tertiary: #6B756B;
+  --color-text-primary: #0F1A2B;
+  --color-text-secondary: #44516A;
+  --color-text-tertiary: #6B788F;
 
-  --color-border-subtle: #DCE5DE;
-  --color-border: #DCE5DE;
-  --color-border-strong: #B7C3B9;
+  --color-border-subtle: #D8E1EC;
+  --color-border: #D8E1EC;
+  --color-border-strong: #B3C1D4;
 
-  --color-success: #047857;
-  --color-success-bg: rgba(4, 120, 87, 0.10);
-  --color-warning: #B45309;
-  --color-warning-bg: rgba(180, 83, 9, 0.10);
-  --color-danger: #DC2626;
-  --color-danger-bg: rgba(220, 38, 38, 0.10);
+  --status-up: #047857;
+  --status-up-bg: rgba(4, 120, 87, 0.10);
+  --status-up-rgb: 4, 120, 87;
+  --status-warn: #B45309;
+  --status-warn-bg: rgba(180, 83, 9, 0.10);
+  --status-warn-rgb: 180, 83, 9;
+  --status-down: #DC2626;
+  --status-down-bg: rgba(220, 38, 38, 0.10);
+  --status-down-rgb: 220, 38, 38;
+
   --color-info: #2563EB;
   --color-info-bg: rgba(37, 99, 235, 0.10);
 
-  --color-primary-rgb: 26, 125, 72;
-  --color-accent-rgb: 220, 38, 38;
+  --color-primary-rgb: 3, 105, 161;
+  --color-accent-rgb: 109, 92, 230;
   --color-surface-rgb: 255, 255, 255;
-  --color-page-rgb: 247, 250, 248;
+  --color-page-rgb: 244, 247, 251;
 
-  --atmos-dot: rgba(20, 40, 30, 0.05);
-  --atmos-glow: radial-gradient(900px 520px at 88% -8%, rgba(26, 125, 72, 0.08), transparent 60%),
-                radial-gradient(760px 480px at 6% 6%, rgba(37, 99, 235, 0.05), transparent 55%);
-  --surface-glass: rgba(255, 255, 255, 0.78);
+  --code-block-bg: #0C1322;
+  --code-block-text: #DCE6F5;
 
-  --shadow-sm: 0 1px 2px rgba(16, 40, 28, 0.06);
-  --shadow-md: 0 6px 18px rgba(16, 40, 28, 0.08);
-  --shadow-lg: 0 16px 40px rgba(16, 40, 28, 0.12);
-  --shadow-xl: 0 28px 64px rgba(16, 40, 28, 0.16);
-  --shadow-glow: 0 0 0 1px rgba(26, 125, 72, 0.25), 0 10px 40px rgba(26, 125, 72, 0.10);
+  --atmos-dot: rgba(15, 26, 43, 0.05);
+  --atmos-glow: radial-gradient(1000px 560px at 86% -10%, rgba(3, 105, 161, 0.08), transparent 60%),
+                radial-gradient(720px 460px at 4% 4%, rgba(109, 92, 230, 0.06), transparent 55%);
+  --surface-glass: rgba(255, 255, 255, 0.80);
+
+  --shadow-sm: 0 1px 2px rgba(15, 26, 43, 0.06);
+  --shadow-md: 0 6px 18px rgba(15, 26, 43, 0.08);
+  --shadow-lg: 0 16px 40px rgba(15, 26, 43, 0.12);
+  --shadow-xl: 0 28px 64px rgba(15, 26, 43, 0.16);
+  --shadow-glow: 0 0 0 1px rgba(3, 105, 161, 0.22), 0 10px 40px rgba(3, 105, 161, 0.10);
 }
 
 /* No-JS fallback: honor the OS preference when no explicit theme is set. */
 @media (prefers-color-scheme: light) {
   :root:not([data-theme]) {
     color-scheme: light;
-    --color-brand-primary: #1A7D48; --color-brand-primary-hover: #177245;
-    --color-brand-primary-button: #1A7D48; --color-brand-primary-light: rgba(26, 125, 72, 0.10);
-    --color-accent-cta: #DC2626; --color-accent-cta-hover: #B91C1C;
-    --color-page-background: #F7FAF8; --color-primary-background: #FFFFFF;
-    --color-secondary-background: #EEF3EF; --color-bg-elevated: #FFFFFF;
-    --color-bg-hover: rgba(0, 0, 0, 0.035);
-    --color-text-primary: #14201A; --color-text-secondary: #475247; --color-text-tertiary: #6B756B;
-    --color-border-subtle: #DCE5DE; --color-border: #DCE5DE; --color-border-strong: #B7C3B9;
-    --color-success: #047857; --color-warning: #B45309; --color-danger: #DC2626; --color-info: #2563EB;
-    --color-primary-rgb: 26, 125, 72; --color-surface-rgb: 255, 255, 255; --color-page-rgb: 247, 250, 248;
-    --atmos-dot: rgba(20, 40, 30, 0.05);
-    --surface-glass: rgba(255, 255, 255, 0.78);
+    --color-brand-primary: #0369A1; --color-brand-primary-hover: #0284C7;
+    --color-brand-primary-button: #0369A1; --color-brand-primary-light: rgba(3, 105, 161, 0.10);
+    --color-accent-cta: #6D5CE6; --color-accent-cta-hover: #5B49D6;
+    --color-page-background: #F4F7FB; --color-primary-background: #FFFFFF;
+    --color-secondary-background: #EBF1F7; --color-bg-elevated: #FFFFFF;
+    --color-bg-hover: rgba(3, 105, 161, 0.05);
+    --color-text-primary: #0F1A2B; --color-text-secondary: #44516A; --color-text-tertiary: #6B788F;
+    --color-border-subtle: #D8E1EC; --color-border: #D8E1EC; --color-border-strong: #B3C1D4;
+    --status-up: #047857; --status-warn: #B45309; --status-down: #DC2626;
+    --color-success: var(--status-up); --color-warning: var(--status-warn); --color-danger: var(--status-down);
+    --color-info: #2563EB;
+    --color-primary-rgb: 3, 105, 161; --color-surface-rgb: 255, 255, 255; --color-page-rgb: 244, 247, 251;
+    --atmos-dot: rgba(15, 26, 43, 0.05);
+    --surface-glass: rgba(255, 255, 255, 0.80);
   }
 }
 

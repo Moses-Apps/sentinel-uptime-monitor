@@ -1,25 +1,29 @@
-// Canonical Moses data-layer hooks for the fullstack-oidc app.
+// Canonical Moses data-layer hooks for Sentinel.
 //
 // Components consume these — NEVER call fetch()/the client directly from a
-// component (except an explicit on-click "playground" action) and NEVER load
-// data in a useEffect. Reads are useQuery; writes are useMutation with explicit
-// cache invalidation. The queryFn signal is threaded so Query can cancel
-// in-flight requests on unmount / key change / refetch supersession.
+// component, and NEVER load data in a useEffect. Reads are useQuery; writes are
+// useMutation with explicit cache invalidation. The queryFn signal is threaded
+// so Query can cancel in-flight requests on unmount / key change / refetch.
 //
-// AUTH + QUERY INTERPLAY (the distinctive part of this template):
-//   - useMe()         drives the auth lifecycle; null === anonymous.
-//   - useEntries()    is gated by `enabled` on the authenticated phase, so the
-//                     protected route is never hit while anonymous.
-//   - a 401 thrown mid-session surfaces as UnauthenticatedError (queryClient
-//     never retries it) — the caller falls back to the sign-in action.
+// AUTH + QUERY INTERPLAY:
+//   - useMe()       drives the auth lifecycle; null === anonymous.
+//   - useProfiles() / useStatus() are gated by `enabled` on the authenticated
+//     phase, so the protected routes are never hit while anonymous.
+//   - a 401 thrown mid-session surfaces as UnauthenticatedError (the query
+//     client never retries it) — the caller falls back to the sign-in action.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from './queryKeys';
 import {
   getMe,
   getPublicInfo,
-  listEntries,
-  createEntry,
-  probeAdminArea,
+  getStatus,
+  listProfiles,
+  getProfile,
+  createProfile,
+  updateProfile,
+  deleteProfile,
+  selectProfile,
+  type ProfileInput,
 } from './client';
 
 // ---- Reads -----------------------------------------------------------------
@@ -34,40 +38,82 @@ export function usePublicInfo() {
   return useQuery({ queryKey: queryKeys.publicInfo, queryFn: ({ signal }) => getPublicInfo(signal) });
 }
 
-/**
- * The signed-in user's entries (protected). Gated by auth state: the query
- * only fires once `authenticated` is true, so the protected route is never
- * called while anonymous.
- */
-export function useEntries(enabled: boolean) {
+/** Overview traffic light. Gated by auth state and polled while mounted. */
+export function useStatus(enabled: boolean) {
   return useQuery({
-    queryKey: queryKeys.entries,
-    queryFn: ({ signal }) => listEntries(signal),
+    queryKey: queryKeys.status,
+    queryFn: ({ signal }) => getStatus(signal),
+    enabled,
+    refetchInterval: enabled ? 15_000 : false,
+  });
+}
+
+/** The caller's notification profiles. Gated by auth state. */
+export function useProfiles(enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.profiles,
+    queryFn: ({ signal }) => listProfiles(signal),
     enabled,
   });
 }
 
-/**
- * The role-gated /api/v1/admin-area probe. Also gated by auth state — the
- * point of the demo is that a signed-in user without the role gets `forbidden`
- * (authorization), distinct from the anonymous 401 (authentication).
- */
-export function useAdminArea(enabled: boolean) {
+/** A single profile. Gated by auth state + a present id. */
+export function useProfile(id: string | undefined, enabled: boolean) {
   return useQuery({
-    queryKey: queryKeys.adminArea,
-    queryFn: ({ signal }) => probeAdminArea(signal),
-    enabled,
+    queryKey: queryKeys.profile(id ?? ''),
+    queryFn: ({ signal }) => getProfile(id as string, signal),
+    enabled: enabled && !!id,
   });
 }
 
 // ---- Writes (mutation + invalidation) --------------------------------------
-// No optimistic updates by design (teaching template): invalidate on success so
-// the list reconciles with server truth. onSettled also reconciles after error.
+// Invalidate profiles AND status on every write — a profile change can move
+// the Overview light (e.g. selecting a profile with an open outage).
 
-export function useCreateEntry() {
+function useProfilesInvalidation() {
   const qc = useQueryClient();
+  return () => {
+    void qc.invalidateQueries({ queryKey: queryKeys.profiles });
+    void qc.invalidateQueries({ queryKey: queryKeys.status });
+  };
+}
+
+export function useCreateProfile() {
+  const invalidate = useProfilesInvalidation();
   return useMutation({
-    mutationFn: (body: string) => createEntry(body),
-    onSettled: () => qc.invalidateQueries({ queryKey: queryKeys.entries }),
+    mutationFn: (input: ProfileInput) => createProfile(input),
+    onSuccess: invalidate,
+  });
+}
+
+export function useUpdateProfile() {
+  const qc = useQueryClient();
+  const invalidate = useProfilesInvalidation();
+  return useMutation({
+    mutationFn: ({ id, input }: { id: string; input: ProfileInput }) => updateProfile(id, input),
+    onSuccess: (p) => {
+      invalidate();
+      void qc.invalidateQueries({ queryKey: queryKeys.profile(p.id) });
+    },
+  });
+}
+
+export function useDeleteProfile() {
+  const invalidate = useProfilesInvalidation();
+  return useMutation({
+    mutationFn: (id: string) => deleteProfile(id),
+    onSuccess: invalidate,
+  });
+}
+
+export function useSelectProfile() {
+  const qc = useQueryClient();
+  const invalidate = useProfilesInvalidation();
+  return useMutation({
+    mutationFn: (id: string) => selectProfile(id),
+    onSuccess: (p) => {
+      invalidate();
+      void qc.invalidateQueries({ queryKey: queryKeys.profile(p.id) });
+    },
   });
 }

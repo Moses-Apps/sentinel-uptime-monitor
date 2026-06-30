@@ -1,0 +1,67 @@
+/* The signature lamp. Color is driven entirely by the tl-<light> class via
+   the --tl-* custom properties so a single lamp renders all three states. */
+
+.traffic-light {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.tl-green  { --tl: var(--status-up);   --tl-rgb: var(--status-up-rgb); }
+.tl-yellow { --tl: var(--status-warn); --tl-rgb: var(--status-warn-rgb); }
+.tl-red    { --tl: var(--status-down); --tl-rgb: var(--status-down-rgb); }
+
+.traffic-light-lg { width: 168px; height: 168px; }
+.traffic-light-sm { width: 28px; height: 28px; }
+
+.tl-lamp {
+  position: relative;
+  width: 64%;
+  height: 64%;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.55), transparent 42%),
+    radial-gradient(circle at 50% 55%, var(--tl), rgba(var(--tl-rgb), 0.65) 70%, rgba(var(--tl-rgb), 0.35));
+  box-shadow:
+    0 0 0 1px rgba(var(--tl-rgb), 0.45),
+    0 0 26px 4px rgba(var(--tl-rgb), 0.45),
+    inset 0 -6px 14px rgba(0, 0, 0, 0.35);
+}
+
+.tl-gloss {
+  position: absolute;
+  top: 10%;
+  left: 18%;
+  width: 46%;
+  height: 32%;
+  border-radius: 50%;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.6), transparent);
+  filter: blur(1px);
+}
+
+/* The radar ring: a quiet concentric pulse, only when live. */
+.tl-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(var(--tl-rgb), 0.5);
+  opacity: 0;
+}
+
+.traffic-light-sm .tl-ring { border-width: 1.5px; }
+
+.tl-live .tl-ring {
+  animation: tlPulse 2.6s var(--ease-out) infinite;
+}
+
+@keyframes tlPulse {
+  0%   { transform: scale(0.62); opacity: 0.7; }
+  70%  { transform: scale(1);    opacity: 0; }
+  100% { transform: scale(1);    opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tl-live .tl-ring { animation: none; opacity: 0.4; transform: scale(0.85); }
+}

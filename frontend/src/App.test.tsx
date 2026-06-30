@@ -6,7 +6,7 @@ import App from './App';
 // not hit the network or open a real iframe. jsdom rejects relative-URL
 // fetches (window.location is about:blank) and never fires iframe `load`,
 // so the unmocked path would hang. The smoke test only verifies the
-// component tree renders.
+// component tree renders the anonymous Overview.
 vi.mock('./api/client', async () => {
   const actual = await vi.importActual<typeof import('./api/client')>('./api/client');
   return {
@@ -14,10 +14,15 @@ vi.mock('./api/client', async () => {
     getMe: vi.fn().mockResolvedValue(null),
     getPublicInfo: vi
       .fn()
-      .mockResolvedValue({ app: 'fullstack-oidc', oidc_enabled: true, known_roles: ['oidc-admin'] }),
-    listEntries: vi.fn().mockResolvedValue([]),
-    createEntry: vi.fn(),
-    probeAdminArea: vi.fn().mockResolvedValue({ kind: 'unauthenticated' }),
+      .mockResolvedValue({ app: 'sentinel-uptime-monitor', oidc_enabled: true, known_roles: ['oidc-admin'] }),
+    getStatus: vi.fn().mockResolvedValue({
+      light: 'green',
+      selected_profiles: 0,
+      total_endpoints: 0,
+      open_outages: 0,
+      evaluated_at: '2026-06-30T12:00:00Z',
+    }),
+    listProfiles: vi.fn().mockResolvedValue([]),
   };
 });
 vi.mock('./auth/silentSSO', () => ({
@@ -27,21 +32,18 @@ vi.mock('./auth/silentSSO', () => ({
 }));
 
 describe('App', () => {
-  it('renders the overview page in the anonymous state without crashing', async () => {
-    // A fresh QueryClient per test (no retries) — App's AuthProvider reads
-    // server state via TanStack Query, so it must mount under a provider.
+  it('renders the Sentinel shell and the anonymous overview without crashing', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
         <App />
       </QueryClientProvider>,
     );
-    // The Layout header is always present.
-    expect(screen.getByText('Moses OIDC Relying-Party Template')).toBeTruthy();
-    // After the mocked `me` query settles to anonymous, the CTA is shown
-    // (findBy* waits for the Query-driven re-render).
+    // The shell header brand is always present.
+    expect(screen.getAllByText('Sentinel').length).toBeGreaterThan(0);
+    // After the mocked `me` query settles to anonymous, the sign-in CTA shows.
     expect((await screen.findAllByText('Sign in with Moses')).length).toBeGreaterThan(0);
-    // The Overview page hero renders.
-    expect(screen.getByText('App-owned OIDC, demonstrated end-to-end')).toBeTruthy();
+    // The Overview anonymous hero renders.
+    expect(screen.getByText('Watch every endpoint from one light')).toBeTruthy();
   });
 });

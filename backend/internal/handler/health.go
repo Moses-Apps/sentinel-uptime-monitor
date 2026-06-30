@@ -10,7 +10,7 @@ import (
 func Health(w http.ResponseWriter, r *http.Request) {
 	response := map[string]string{
 		"status":  "healthy",
-		"service": "fullstack-oidc",
+		"service": "sentinel-uptime-monitor",
 		"version": "1.0.0",
 	}
 	w.Header().Set("Content-Type", "application/json")

@@ -1,31 +1,25 @@
 /**
- * fullstack-oidc reference app (CHAT-t5d1u.28.14).
+ * Sentinel — OIDC-integrated uptime monitor.
  *
- * The canonical reference for app-owned OIDC: a Moses-deployed app that
- * declares `access.oidc`, lets the platform inject the OIDC client, and
- * uses the vendored `oidcauth` BFF middleware to enforce auth + read the
- * user's projected roles.
+ * Three altitudes wired as navigation:
+ *   1. Overview   — the aggregate traffic light (/).
+ *   2. Profiles   — list + per-profile page (/profiles, /profiles/:id).
+ *   3. Item config — endpoint / notification / action drawers, inside a page.
  *
- * MOSES ROUTING: all fetch() calls use RELATIVE paths (no leading '/').
- * The app is served under /apps/<tenant>/<slug>/ — relative paths route
- * through the app's nginx proxy to the Go backend. Absolute paths bypass
- * the proxy and hit the Moses platform (404). See api/client.ts and
- * utils/baseUrl.ts.
+ * MOSES ROUTING: all fetch() calls use RELATIVE paths (no leading '/'). The
+ * app is served under /apps/<tenant>/<slug>/ — relative paths route through
+ * the app's nginx proxy to the Go backend; absolute paths hit the platform.
  */
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { AuthProvider } from './auth/useAuth';
 import { getBasePath } from './utils/baseUrl';
 import Layout from './components/Layout';
 import OverviewPage from './pages/OverviewPage';
-import IdentityPage from './pages/IdentityPage';
-import RolesPage from './pages/RolesPage';
-import EntriesPage from './pages/EntriesPage';
-import SilentSSOPage from './pages/SilentSSOPage';
-import HowItWorksPage from './pages/HowItWorksPage';
+import ProfilesPage from './pages/ProfilesPage';
+import ProfilePage from './pages/ProfilePage';
+import AccountPage from './pages/AccountPage';
 
 function App() {
-  // BrowserRouter basename = the BASE_PATH the app is mounted under, so
-  // internal <Link to="/foo"> resolves correctly under /apps/<t>/<s>/.
   const basename = getBasePath();
 
   return (
@@ -34,11 +28,12 @@ function App() {
         <Routes>
           <Route path="/" element={<Layout />}>
             <Route index element={<OverviewPage />} />
-            <Route path="identity" element={<IdentityPage />} />
-            <Route path="roles" element={<RolesPage />} />
-            <Route path="entries" element={<EntriesPage />} />
-            <Route path="silent-sso" element={<SilentSSOPage />} />
-            <Route path="how-it-works" element={<HowItWorksPage />} />
+            <Route path="profiles" element={<ProfilesPage />} />
+            <Route path="profiles/:id" element={<ProfilePage />} />
+            <Route path="account" element={<AccountPage />} />
+            {/* Hidden-iframe landing for the silent-SSO probe; the parent
+                reads the ?silent_sso marker from the URL, not this content. */}
+            <Route path="silent-result" element={<div aria-hidden="true" />} />
             <Route
               path="*"
               element={
