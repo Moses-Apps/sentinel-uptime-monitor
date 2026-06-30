@@ -29,18 +29,7 @@ func notImplemented(owner string) http.HandlerFunc {
 }
 
 // --- Lane B: monitoring engine (endpoints + checks) ---------------------
-
-// EndpointsList stubs GET /api/v1/profiles/{id}/endpoints.
-func EndpointsList(w http.ResponseWriter, r *http.Request) { emptyList(w, r) }
-
-// EndpointsCreate stubs POST /api/v1/profiles/{id}/endpoints.
-var EndpointsCreate = notImplemented("lane-b")
-
-// EndpointItem stubs GET/PUT/DELETE /api/v1/endpoints/{id}.
-var EndpointItem = notImplemented("lane-b")
-
-// ChecksList stubs GET /api/v1/endpoints/{id}/checks (append-only series).
-func ChecksList(w http.ResponseWriter, r *http.Request) { emptyList(w, r) }
+// Implemented in endpoints.go (EndpointsHandler) — no stubs remain.
 
 // Lane C (notification designs + delivery) is implemented — see
 // internal/handler/notifications.go and internal/notify.

@@ -25,6 +25,7 @@ import (
 	"github.com/moses-platform/fullstack-oidc/internal/config"
 	"github.com/moses-platform/fullstack-oidc/internal/cred"
 	"github.com/moses-platform/fullstack-oidc/internal/database"
+	"github.com/moses-platform/fullstack-oidc/internal/engine"
 	"github.com/moses-platform/fullstack-oidc/internal/handler"
 	"github.com/moses-platform/fullstack-oidc/internal/middleware"
 	"github.com/moses-platform/fullstack-oidc/internal/oidcauth"
@@ -88,6 +89,16 @@ func main() {
 			log.Printf("NOTE: BASE_URL is deprecated; set MOSES_BASE_PATH instead")
 		}
 	}
+
+	// Monitoring engine (Lane B): a background scheduler probes every enabled
+	// PUBLIC endpoint on its interval, records each result into `checks`, and
+	// maintains the derived `outages` the Overview light is computed from. It
+	// runs until the root context is cancelled at shutdown. Open outages live
+	// in the database, so the engine resumes cleanly across restarts.
+	rootCtx, cancelEngine := context.WithCancel(context.Background())
+	defer cancelEngine()
+	scheduler := engine.NewScheduler(db)
+	scheduler.Start(rootCtx)
 
 	entriesHandler := handler.NewEntriesHandler(db)
 	mux := buildMux(basePath, oidcCfg.Enabled(), entriesHandler, db)
@@ -190,6 +201,7 @@ func buildMux(basePath string, oidcEnabled bool, entriesHandler *handler.Entries
 func registerSentinelRoutes(mux *http.ServeMux, basePath string, db *sql.DB) {
 	profiles := handler.NewProfilesHandler(db)
 	statusH := handler.NewStatusHandler(db)
+	endpoints := handler.NewEndpointsHandler(db)
 
 	r := func(pattern string, h http.HandlerFunc) {
 		// pattern is "METHOD /api/v1/...": splice MOSES_BASE_PATH between the
@@ -209,13 +221,13 @@ func registerSentinelRoutes(mux *http.ServeMux, basePath string, db *sql.DB) {
 	// Overview traffic light (altitude 1).
 	r("GET /api/v1/status", statusH.Status)
 
-	// Endpoints + checks (altitude 3) — Lane B stubs.
-	r("GET /api/v1/profiles/{id}/endpoints", handler.EndpointsList)
-	r("POST /api/v1/profiles/{id}/endpoints", handler.EndpointsCreate)
-	r("GET /api/v1/endpoints/{id}", handler.EndpointItem)
-	r("PUT /api/v1/endpoints/{id}", handler.EndpointItem)
-	r("DELETE /api/v1/endpoints/{id}", handler.EndpointItem)
-	r("GET /api/v1/endpoints/{id}/checks", handler.ChecksList)
+	// Endpoints + checks (altitude 3) — Lane B monitoring engine.
+	r("GET /api/v1/profiles/{id}/endpoints", endpoints.List)
+	r("POST /api/v1/profiles/{id}/endpoints", endpoints.Create)
+	r("GET /api/v1/endpoints/{id}", endpoints.Get)
+	r("PUT /api/v1/endpoints/{id}", endpoints.Update)
+	r("DELETE /api/v1/endpoints/{id}", endpoints.Delete)
+	r("GET /api/v1/endpoints/{id}/checks", endpoints.Checks)
 
 	// Notification designs + delivery (altitude 3) — Lane C.
 	notifications := handler.NewNotificationsHandler(db)

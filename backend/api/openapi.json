@@ -1,324 +1,1464 @@
 {
-  "openapi": "3.0.3",
-  "info": {
-    "title": "Sentinel — OIDC Uptime Monitor API",
-    "version": "1.0.0",
-    "description": "Base REST API for Sentinel, an OIDC-integrated uptime monitor. Profiles CRUD + select and the Overview traffic light are implemented; endpoints, checks, notifications, and actions are documented stubs (501 / empty array) that downstream lanes fill in place. Every route except /health requires an authenticated OIDC session (BFF pattern via the vendored oidcauth middleware)."
+  "components": {
+    "schemas": {
+      "Check": {
+        "properties": {
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "endpoint_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "latency_ms": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "up",
+              "down"
+            ],
+            "type": "string"
+          },
+          "status_code": {
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "Endpoint": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expected_body_regex": {
+            "description": "Optional RE2 pattern the body must match; empty = not checked.",
+            "type": "string"
+          },
+          "expected_status_codes": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "interval_seconds": {
+            "type": "integer"
+          },
+          "is_enabled": {
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "public",
+              "private"
+            ],
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "profile_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "request_headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "timeout_seconds": {
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "EndpointInput": {
+        "properties": {
+          "expected_body_regex": {
+            "type": "string"
+          },
+          "expected_status_codes": {
+            "default": [
+              200
+            ],
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "interval_seconds": {
+            "default": 60,
+            "maximum": 86400,
+            "minimum": 5,
+            "type": "integer"
+          },
+          "is_enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "method": {
+            "default": "GET",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "request_headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "timeout_seconds": {
+            "default": 10,
+            "maximum": 120,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "url": {
+            "description": "Must start with http:// or https://.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "url"
+        ],
+        "type": "object"
+      },
+      "EndpointStatus": {
+        "properties": {
+          "endpoint_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "outage_started_at": {
+            "description": "Start of the open outage when down; null when up.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "green",
+              "yellow",
+              "red"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Error": {
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "owner": {
+            "description": "For 501 stubs: the lane that will implement the route.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Identity": {
+        "properties": {
+          "authenticated": {
+            "type": "boolean"
+          },
+          "email": {
+            "type": "string"
+          },
+          "is_app_admin": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "source": {
+            "enum": [
+              "session",
+              "moses-headers",
+              ""
+            ],
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "InAppNotification": {
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "design_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "endpoint_name": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "is_read": {
+            "type": "boolean"
+          },
+          "profile_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "transition": {
+            "enum": [
+              "down",
+              "up",
+              "both"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "NotificationDesign": {
+        "properties": {
+          "body_template": {
+            "description": "Template for the message body. Supports {{variables}} — see README.",
+            "type": "string"
+          },
+          "channel": {
+            "enum": [
+              "email",
+              "webhook",
+              "in_app"
+            ],
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "is_enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "profile_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "subject_template": {
+            "description": "Template for the message subject. Supports {{variables}} — see README.",
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/NotificationTarget"
+          },
+          "trigger_on": {
+            "enum": [
+              "down",
+              "up",
+              "both"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "NotificationDesignInput": {
+        "properties": {
+          "body_template": {
+            "type": "string"
+          },
+          "channel": {
+            "default": "in_app",
+            "enum": [
+              "email",
+              "webhook",
+              "in_app"
+            ],
+            "type": "string"
+          },
+          "is_enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "subject_template": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/NotificationTarget"
+          },
+          "trigger_on": {
+            "default": "both",
+            "enum": [
+              "down",
+              "up",
+              "both"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "NotificationTarget": {
+        "description": "Channel-specific delivery target. webhook → url (+headers); email → address + provider_url (+headers); in_app → none.",
+        "properties": {
+          "address": {
+            "description": "email channel: the recipient address.",
+            "type": "string"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Extra HTTP headers for webhook/email-provider delivery.",
+            "type": "object"
+          },
+          "provider_url": {
+            "description": "email channel: the webhook-style email provider endpoint to POST {to,subject,body}.",
+            "type": "string"
+          },
+          "url": {
+            "description": "webhook channel: the URL the rendered payload is POSTed to.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PreviewInput": {
+        "properties": {
+          "body_template": {
+            "type": "string"
+          },
+          "subject_template": {
+            "type": "string"
+          },
+          "vars": {
+            "description": "Optional overrides for the sample variable values used in the preview.",
+            "properties": {
+              "checked_at": {
+                "type": "string"
+              },
+              "endpoint_name": {
+                "type": "string"
+              },
+              "endpoint_url": {
+                "type": "string"
+              },
+              "outage_duration": {
+                "type": "string"
+              },
+              "profile_name": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "PreviewResult": {
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "variables": {
+            "description": "The documented variable names available to templates.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "Profile": {
+        "properties": {
+          "color": {
+            "description": "Hex color used as the profile's accent in the UI.",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "is_selected": {
+            "description": "Whether this profile contributes to the Overview traffic light.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ProfileInput": {
+        "properties": {
+          "color": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "ProfileStatus": {
+        "properties": {
+          "endpoints": {
+            "items": {
+              "$ref": "#/components/schemas/EndpointStatus"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "profile_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "green",
+              "yellow",
+              "red"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PublicInfo": {
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "known_roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "oidc_enabled": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "SimulateInput": {
+        "properties": {
+          "duration_seconds": {
+            "description": "Outage duration to render in {{outage.duration}} (meaningful on an 'up').",
+            "type": "integer"
+          },
+          "endpoint_name": {
+            "type": "string"
+          },
+          "endpoint_url": {
+            "type": "string"
+          },
+          "outage_id": {
+            "description": "Idempotency key. Omit for a fresh outage; pass a fixed value to prove dedupe.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "transition": {
+            "enum": [
+              "down",
+              "up"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "transition"
+        ],
+        "type": "object"
+      },
+      "SimulateResult": {
+        "properties": {
+          "dispatched": {
+            "items": {
+              "properties": {
+                "body": {
+                  "type": "string"
+                },
+                "channel": {
+                  "type": "string"
+                },
+                "design_id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "delivered",
+                    "failed",
+                    "skipped",
+                    "deduped"
+                  ],
+                  "type": "string"
+                },
+                "subject": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "outage_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "transition": {
+            "enum": [
+              "down",
+              "up"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Status": {
+        "properties": {
+          "evaluated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "light": {
+            "enum": [
+              "green",
+              "yellow",
+              "red"
+            ],
+            "type": "string"
+          },
+          "open_outages": {
+            "type": "integer"
+          },
+          "profiles": {
+            "description": "Per-profile breakdown for the drill-down UI.",
+            "items": {
+              "$ref": "#/components/schemas/ProfileStatus"
+            },
+            "type": "array"
+          },
+          "selected_profiles": {
+            "type": "integer"
+          },
+          "total_endpoints": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    }
   },
-  "servers": [
-    { "url": "/api/v1" }
-  ],
+  "info": {
+    "description": "Base REST API for Sentinel, an OIDC-integrated uptime monitor. Profiles CRUD + select and the Overview traffic light are implemented; endpoints, checks, notifications, and actions are documented stubs (501 / empty array) that downstream lanes fill in place. Every route except /health requires an authenticated OIDC session (BFF pattern via the vendored oidcauth middleware).",
+    "title": "Sentinel — OIDC Uptime Monitor API",
+    "version": "1.0.0"
+  },
+  "openapi": "3.0.3",
   "paths": {
-    "/public-info": {
+    "/endpoints/{id}": {
+      "delete": {
+        "operationId": "deleteEndpoint",
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found"
+          }
+        },
+        "summary": "Delete an endpoint (cascades to checks and outages)"
+      },
       "get": {
-        "operationId": "getPublicInfo",
-        "summary": "Public, unauthenticated app metadata",
+        "operationId": "getEndpoint",
         "responses": {
           "200": {
-            "description": "App metadata",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PublicInfo" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Endpoint"
+                }
+              }
+            },
+            "description": "Endpoint"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found"
+          }
+        },
+        "summary": "Fetch an endpoint"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
           }
         }
+      ],
+      "put": {
+        "operationId": "updateEndpoint",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EndpointInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Endpoint"
+                }
+              }
+            },
+            "description": "Updated endpoint"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Validation error"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found"
+          }
+        },
+        "summary": "Update an endpoint"
       }
+    },
+    "/endpoints/{id}/checks": {
+      "get": {
+        "operationId": "listChecks",
+        "parameters": [
+          {
+            "description": "Only checks at/after this RFC3339 timestamp.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum rows to return.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 1000,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Check"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Check list"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found"
+          }
+        },
+        "summary": "List an endpoint's check series (newest first)"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          }
+        }
+      ]
     },
     "/me": {
       "get": {
         "operationId": "getMe",
-        "summary": "Return the authenticated identity",
         "responses": {
-          "200": { "description": "The authenticated identity", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Identity" } } } },
-          "401": { "description": "Not authenticated" }
-        }
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Identity"
+                }
+              }
+            },
+            "description": "The authenticated identity"
+          },
+          "401": {
+            "description": "Not authenticated"
+          }
+        },
+        "summary": "Return the authenticated identity"
       }
     },
-    "/status": {
-      "get": {
-        "operationId": "getStatus",
-        "summary": "Overview traffic light for the caller's selected profiles",
-        "description": "Aggregates the open outages across the endpoints of the SELECTED profiles into one light: green (all up), yellow (any active outage < 5 min), red (any active outage >= 5 min).",
+    "/notification-designs/{id}": {
+      "delete": {
+        "operationId": "deleteNotificationDesign",
         "responses": {
-          "200": { "description": "Aggregated status", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Status" } } } },
-          "401": { "description": "Not authenticated" }
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "summary": "Delete a notification design"
+      },
+      "get": {
+        "operationId": "getNotificationDesign",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationDesign"
+                }
+              }
+            },
+            "description": "Design"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "summary": "Fetch one notification design"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          }
         }
+      ],
+      "put": {
+        "operationId": "updateNotificationDesign",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationDesignInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationDesign"
+                }
+              }
+            },
+            "description": "Updated design"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "summary": "Replace a notification design's fields"
+      }
+    },
+    "/notifications": {
+      "get": {
+        "operationId": "listInAppNotifications",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/InAppNotification"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "In-app notification list"
+          }
+        },
+        "summary": "The caller's in-app notification feed (newest first)"
+      }
+    },
+    "/notifications/{id}/read": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "markNotificationRead",
+        "responses": {
+          "204": {
+            "description": "Marked read"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "summary": "Mark an in-app notification as read"
       }
     },
     "/profiles": {
       "get": {
         "operationId": "listProfiles",
-        "summary": "List the caller's notification profiles",
         "responses": {
-          "200": { "description": "Profile list", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Profile" } } } } },
-          "401": { "description": "Not authenticated" }
-        }
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Profile"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Profile list"
+          },
+          "401": {
+            "description": "Not authenticated"
+          }
+        },
+        "summary": "List the caller's notification profiles"
       },
       "post": {
         "operationId": "createProfile",
-        "summary": "Create a notification profile",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProfileInput" } } } },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileInput"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
-          "201": { "description": "Created profile", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Profile" } } } },
-          "400": { "description": "Validation error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "401": { "description": "Not authenticated" }
-        }
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            },
+            "description": "Created profile"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Validation error"
+          },
+          "401": {
+            "description": "Not authenticated"
+          }
+        },
+        "summary": "Create a notification profile"
       }
     },
     "/profiles/{id}": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "get": {
-        "operationId": "getProfile",
-        "summary": "Fetch one profile",
-        "responses": {
-          "200": { "description": "Profile", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Profile" } } } },
-          "404": { "description": "Not found" }
-        }
-      },
-      "put": {
-        "operationId": "updateProfile",
-        "summary": "Rename / re-describe / re-color a profile",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProfileInput" } } } },
-        "responses": {
-          "200": { "description": "Updated profile", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Profile" } } } },
-          "404": { "description": "Not found" }
-        }
-      },
       "delete": {
         "operationId": "deleteProfile",
-        "summary": "Delete a profile (cascades to its endpoints/notifications/actions)",
-        "responses": { "204": { "description": "Deleted" }, "404": { "description": "Not found" } }
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "summary": "Delete a profile (cascades to its endpoints/notifications/actions)"
+      },
+      "get": {
+        "operationId": "getProfile",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            },
+            "description": "Profile"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "summary": "Fetch one profile"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "updateProfile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            },
+            "description": "Updated profile"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "summary": "Rename / re-describe / re-color a profile"
       }
     },
-    "/profiles/{id}/select": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "post": {
-        "operationId": "selectProfile",
-        "summary": "Toggle a profile's is_selected flag",
+    "/profiles/{id}/actions": {
+      "get": {
+        "operationId": "listActions",
         "responses": {
-          "200": { "description": "Updated profile", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Profile" } } } },
-          "404": { "description": "Not found" }
+          "200": {
+            "description": "Platform action list"
+          }
+        },
+        "summary": "List a profile's platform actions (Lane D stub — returns [])"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          }
         }
+      ],
+      "post": {
+        "operationId": "createAction",
+        "responses": {
+          "501": {
+            "description": "Not implemented"
+          }
+        },
+        "summary": "Create a platform action (Lane D stub — 501)"
       }
     },
     "/profiles/{id}/endpoints": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "get": { "operationId": "listEndpoints", "summary": "List a profile's endpoints (Lane B stub — returns [])", "responses": { "200": { "description": "Endpoint list" } } },
-      "post": { "operationId": "createEndpoint", "summary": "Create an endpoint (Lane B stub — 501)", "responses": { "501": { "description": "Not implemented", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } } } }
-    },
-    "/endpoints/{id}": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "get": { "operationId": "getEndpoint", "summary": "Fetch an endpoint (Lane B stub — 501)", "responses": { "501": { "description": "Not implemented" } } },
-      "put": { "operationId": "updateEndpoint", "summary": "Update an endpoint (Lane B stub — 501)", "responses": { "501": { "description": "Not implemented" } } },
-      "delete": { "operationId": "deleteEndpoint", "summary": "Delete an endpoint (Lane B stub — 501)", "responses": { "501": { "description": "Not implemented" } } }
-    },
-    "/endpoints/{id}/checks": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "get": { "operationId": "listChecks", "summary": "List an endpoint's check series (Lane B stub — returns [])", "responses": { "200": { "description": "Check list" } } }
-    },
-    "/profiles/{id}/notifications": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "get": { "operationId": "listNotifications", "summary": "List a profile's notification designs", "responses": { "200": { "description": "Notification design list", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/NotificationDesign" } } } } } } },
-      "post": { "operationId": "createNotification", "summary": "Create a notification design under a profile", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotificationDesignInput" } } } }, "responses": { "201": { "description": "Created design", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotificationDesign" } } } }, "400": { "description": "Validation error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }, "404": { "description": "Profile not found" } } }
-    },
-    "/profiles/{id}/notifications/preview": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "post": { "operationId": "previewNotification", "summary": "Render subject+body templates against a sample variable set without sending", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PreviewInput" } } } }, "responses": { "200": { "description": "Rendered preview", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PreviewResult" } } } } } }
-    },
-    "/profiles/{id}/notifications/simulate": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "post": { "operationId": "simulateNotification", "summary": "Drive the delivery dispatcher with a synthetic up/down transition", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SimulateInput" } } } }, "responses": { "200": { "description": "Per-design dispatch summary", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SimulateResult" } } } } } }
-    },
-    "/notification-designs/{id}": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "get": { "operationId": "getNotificationDesign", "summary": "Fetch one notification design", "responses": { "200": { "description": "Design", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotificationDesign" } } } }, "404": { "description": "Not found" } } },
-      "put": { "operationId": "updateNotificationDesign", "summary": "Replace a notification design's fields", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotificationDesignInput" } } } }, "responses": { "200": { "description": "Updated design", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotificationDesign" } } } }, "404": { "description": "Not found" } } },
-      "delete": { "operationId": "deleteNotificationDesign", "summary": "Delete a notification design", "responses": { "204": { "description": "Deleted" }, "404": { "description": "Not found" } } }
-    },
-    "/notifications": {
-      "get": { "operationId": "listInAppNotifications", "summary": "The caller's in-app notification feed (newest first)", "responses": { "200": { "description": "In-app notification list", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/InAppNotification" } } } } } } }
-    },
-    "/notifications/{id}/read": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "post": { "operationId": "markNotificationRead", "summary": "Mark an in-app notification as read", "responses": { "204": { "description": "Marked read" }, "404": { "description": "Not found" } } }
-    },
-    "/profiles/{id}/actions": {
-      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "get": { "operationId": "listActions", "summary": "List a profile's platform actions (Lane D stub — returns [])", "responses": { "200": { "description": "Platform action list" } } },
-      "post": { "operationId": "createAction", "summary": "Create a platform action (Lane D stub — 501)", "responses": { "501": { "description": "Not implemented" } } }
-    }
-  },
-  "components": {
-    "schemas": {
-      "PublicInfo": {
-        "type": "object",
-        "properties": {
-          "app": { "type": "string" },
-          "oidc_enabled": { "type": "boolean" },
-          "known_roles": { "type": "array", "items": { "type": "string" } }
-        }
+      "get": {
+        "operationId": "listEndpoints",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Endpoint"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Endpoint list"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Profile not found"
+          }
+        },
+        "summary": "List a profile's endpoints"
       },
-      "Identity": {
-        "type": "object",
-        "properties": {
-          "authenticated": { "type": "boolean" },
-          "source": { "type": "string", "enum": ["session", "moses-headers", ""] },
-          "subject": { "type": "string" },
-          "email": { "type": "string" },
-          "name": { "type": "string" },
-          "username": { "type": "string" },
-          "roles": { "type": "array", "items": { "type": "string" } },
-          "is_app_admin": { "type": "boolean" }
-        }
-      },
-      "Profile": {
-        "type": "object",
-        "properties": {
-          "id": { "type": "string", "format": "uuid" },
-          "name": { "type": "string" },
-          "description": { "type": "string" },
-          "color": { "type": "string", "description": "Hex color used as the profile's accent in the UI." },
-          "is_selected": { "type": "boolean", "description": "Whether this profile contributes to the Overview traffic light." },
-          "created_at": { "type": "string", "format": "date-time" },
-          "updated_at": { "type": "string", "format": "date-time" }
-        }
-      },
-      "ProfileInput": {
-        "type": "object",
-        "required": ["name"],
-        "properties": {
-          "name": { "type": "string" },
-          "description": { "type": "string" },
-          "color": { "type": "string" }
-        }
-      },
-      "Status": {
-        "type": "object",
-        "properties": {
-          "light": { "type": "string", "enum": ["green", "yellow", "red"] },
-          "selected_profiles": { "type": "integer" },
-          "total_endpoints": { "type": "integer" },
-          "open_outages": { "type": "integer" },
-          "evaluated_at": { "type": "string", "format": "date-time" }
-        }
-      },
-      "NotificationDesign": {
-        "type": "object",
-        "properties": {
-          "id": { "type": "string", "format": "uuid" },
-          "profile_id": { "type": "string", "format": "uuid" },
-          "name": { "type": "string" },
-          "channel": { "type": "string", "enum": ["email", "webhook", "in_app"] },
-          "subject_template": { "type": "string", "description": "Template for the message subject. Supports {{variables}} — see README." },
-          "body_template": { "type": "string", "description": "Template for the message body. Supports {{variables}} — see README." },
-          "trigger_on": { "type": "string", "enum": ["down", "up", "both"] },
-          "target": { "$ref": "#/components/schemas/NotificationTarget" },
-          "is_enabled": { "type": "boolean" },
-          "created_at": { "type": "string", "format": "date-time" },
-          "updated_at": { "type": "string", "format": "date-time" }
-        }
-      },
-      "NotificationDesignInput": {
-        "type": "object",
-        "required": ["name"],
-        "properties": {
-          "name": { "type": "string" },
-          "channel": { "type": "string", "enum": ["email", "webhook", "in_app"], "default": "in_app" },
-          "subject_template": { "type": "string" },
-          "body_template": { "type": "string" },
-          "trigger_on": { "type": "string", "enum": ["down", "up", "both"], "default": "both" },
-          "target": { "$ref": "#/components/schemas/NotificationTarget" },
-          "is_enabled": { "type": "boolean", "default": true }
-        }
-      },
-      "NotificationTarget": {
-        "type": "object",
-        "description": "Channel-specific delivery target. webhook → url (+headers); email → address + provider_url (+headers); in_app → none.",
-        "properties": {
-          "url": { "type": "string", "description": "webhook channel: the URL the rendered payload is POSTed to." },
-          "address": { "type": "string", "description": "email channel: the recipient address." },
-          "provider_url": { "type": "string", "description": "email channel: the webhook-style email provider endpoint to POST {to,subject,body}." },
-          "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Extra HTTP headers for webhook/email-provider delivery." }
-        }
-      },
-      "PreviewInput": {
-        "type": "object",
-        "properties": {
-          "subject_template": { "type": "string" },
-          "body_template": { "type": "string" },
-          "vars": {
-            "type": "object",
-            "description": "Optional overrides for the sample variable values used in the preview.",
-            "properties": {
-              "endpoint_name": { "type": "string" },
-              "endpoint_url": { "type": "string" },
-              "status": { "type": "string" },
-              "outage_duration": { "type": "string" },
-              "profile_name": { "type": "string" },
-              "checked_at": { "type": "string" }
-            }
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
           }
         }
-      },
-      "PreviewResult": {
-        "type": "object",
-        "properties": {
-          "subject": { "type": "string" },
-          "body": { "type": "string" },
-          "variables": { "type": "array", "items": { "type": "string" }, "description": "The documented variable names available to templates." }
-        }
-      },
-      "SimulateInput": {
-        "type": "object",
-        "required": ["transition"],
-        "properties": {
-          "transition": { "type": "string", "enum": ["down", "up"] },
-          "endpoint_name": { "type": "string" },
-          "endpoint_url": { "type": "string" },
-          "outage_id": { "type": "string", "format": "uuid", "description": "Idempotency key. Omit for a fresh outage; pass a fixed value to prove dedupe." },
-          "duration_seconds": { "type": "integer", "description": "Outage duration to render in {{outage.duration}} (meaningful on an 'up')." }
-        }
-      },
-      "SimulateResult": {
-        "type": "object",
-        "properties": {
-          "outage_id": { "type": "string", "format": "uuid" },
-          "transition": { "type": "string", "enum": ["down", "up"] },
-          "dispatched": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "design_id": { "type": "string", "format": "uuid" },
-                "name": { "type": "string" },
-                "channel": { "type": "string" },
-                "status": { "type": "string", "enum": ["delivered", "failed", "skipped", "deduped"] },
-                "detail": { "type": "string" },
-                "subject": { "type": "string" },
-                "body": { "type": "string" }
+      ],
+      "post": {
+        "operationId": "createEndpoint",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EndpointInput"
               }
             }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Endpoint"
+                }
+              }
+            },
+            "description": "Created endpoint"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Validation error"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Profile not found"
+          }
+        },
+        "summary": "Create a public endpoint under a profile"
+      }
+    },
+    "/profiles/{id}/notifications": {
+      "get": {
+        "operationId": "listNotifications",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/NotificationDesign"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Notification design list"
+          }
+        },
+        "summary": "List a profile's notification designs"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
           }
         }
-      },
-      "InAppNotification": {
-        "type": "object",
-        "properties": {
-          "id": { "type": "string", "format": "uuid" },
-          "profile_id": { "type": "string", "format": "uuid", "nullable": true },
-          "design_id": { "type": "string", "format": "uuid", "nullable": true },
-          "endpoint_name": { "type": "string" },
-          "transition": { "type": "string", "enum": ["down", "up", "both"] },
-          "subject": { "type": "string" },
-          "body": { "type": "string" },
-          "is_read": { "type": "boolean" },
-          "created_at": { "type": "string", "format": "date-time" }
+      ],
+      "post": {
+        "operationId": "createNotification",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationDesignInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationDesign"
+                }
+              }
+            },
+            "description": "Created design"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Validation error"
+          },
+          "404": {
+            "description": "Profile not found"
+          }
+        },
+        "summary": "Create a notification design under a profile"
+      }
+    },
+    "/profiles/{id}/notifications/preview": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          }
         }
-      },
-      "Error": {
-        "type": "object",
-        "properties": {
-          "error": { "type": "string" },
-          "owner": { "type": "string", "description": "For 501 stubs: the lane that will implement the route." }
+      ],
+      "post": {
+        "operationId": "previewNotification",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewResult"
+                }
+              }
+            },
+            "description": "Rendered preview"
+          }
+        },
+        "summary": "Render subject+body templates against a sample variable set without sending"
+      }
+    },
+    "/profiles/{id}/notifications/simulate": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          }
         }
+      ],
+      "post": {
+        "operationId": "simulateNotification",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SimulateInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimulateResult"
+                }
+              }
+            },
+            "description": "Per-design dispatch summary"
+          }
+        },
+        "summary": "Drive the delivery dispatcher with a synthetic up/down transition"
+      }
+    },
+    "/profiles/{id}/select": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "selectProfile",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            },
+            "description": "Updated profile"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "summary": "Toggle a profile's is_selected flag"
+      }
+    },
+    "/public-info": {
+      "get": {
+        "operationId": "getPublicInfo",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicInfo"
+                }
+              }
+            },
+            "description": "App metadata"
+          }
+        },
+        "summary": "Public, unauthenticated app metadata"
+      }
+    },
+    "/status": {
+      "get": {
+        "description": "Aggregates the open outages across the endpoints of the SELECTED profiles into one light: green (all up), yellow (any active outage \u003c 5 min), red (any active outage \u003e= 5 min).",
+        "operationId": "getStatus",
+        "parameters": [
+          {
+            "description": "Comma-separated profile ids to aggregate. When omitted, the caller's selected profiles are used.",
+            "in": "query",
+            "name": "profile_ids",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            },
+            "description": "Aggregated status"
+          },
+          "401": {
+            "description": "Not authenticated"
+          }
+        },
+        "summary": "Overview traffic light for the caller's selected profiles"
       }
     }
-  }
+  },
+  "servers": [
+    {
+      "url": "/api/v1"
+    }
+  ]
 }
