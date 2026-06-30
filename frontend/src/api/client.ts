@@ -49,12 +49,32 @@ export interface ProfileInput {
 
 /** The aggregated traffic light from GET /api/v1/status (altitude 1). */
 export type Light = 'green' | 'yellow' | 'red';
+
+/** Per-endpoint roll-up inside a profile's status (drill-down). */
+export interface EndpointStatus {
+  endpoint_id: string;
+  name: string;
+  status: Light;
+  /** ISO start of the current open outage, or null when up. */
+  outage_started_at: string | null;
+}
+
+/** Per-profile roll-up: the worst of its endpoints, plus that breakdown. */
+export interface ProfileStatus {
+  profile_id: string;
+  name: string;
+  severity: Light;
+  endpoints: EndpointStatus[];
+}
+
 export interface Status {
   light: Light;
   selected_profiles: number;
   total_endpoints: number;
   open_outages: number;
   evaluated_at: string;
+  /** Per-profile / per-endpoint breakdown powering the drill-down. */
+  profiles: ProfileStatus[];
 }
 
 /**

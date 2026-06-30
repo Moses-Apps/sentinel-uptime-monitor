@@ -73,3 +73,22 @@ export function timeAgo(iso: string, now: number = Date.now()): string {
   if (hours < 24) return `${hours}h ago`;
   return `${Math.round(hours / 24)}d ago`;
 }
+
+/**
+ * Live outage duration from an ISO start to `now`, as a compact, monotonically
+ * ticking label: "12s", "4m 12s", "1h 03m". Used for the drill-down so a
+ * viewer can watch an outage age toward the 5-minute red threshold. Returns
+ * "—" for a missing/unparseable start.
+ */
+export function formatDuration(iso: string | null, now: number = Date.now()): string {
+  if (!iso) return '—';
+  const then = Date.parse(iso);
+  if (!Number.isFinite(then)) return '—';
+  const total = Math.max(0, Math.floor((now - then) / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
+  if (m > 0) return `${m}m ${String(s).padStart(2, '0')}s`;
+  return `${s}s`;
+}
