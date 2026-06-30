@@ -1,14 +1,19 @@
 // Typed transport layer for Sentinel.
 //   - Reads: fetchAPI (GET, JSON in).
 //   - Writes: mutateAPI (body in, JSON entity back) / mutateVoid (no body back).
-// RELATIVE paths only ('api/v1/...', never '/api/...') so the nginx subpath
-// proxy works under /apps/<tenant>/<slug>/.
+// Every path is passed bare ('api/v1/...') and run through getAPIURL, which
+// prepends the live base path ONCE to produce an absolute, route-independent
+// URL. Bare path-relative fetches would resolve against the current SPA
+// sub-route and 404 into the index.html SPA fallback (SENT-2) — see
+// utils/baseUrl.ts.
 //
 // credentials:'same-origin' carries the HttpOnly session cookie set by the
 // vendored oidcauth BFF middleware. The browser never holds a token.
 //
 // AbortSignal is threaded so TanStack Query can cancel in-flight requests on
 // unmount / key change / refetch supersession.
+
+import { getAPIURL } from '../utils/baseUrl';
 
 /** The authenticated principal, as returned by GET /api/v1/me. */
 export interface MeResponse {
@@ -119,19 +124,44 @@ async function failure(response: Response): Promise<never> {
   throw new Error(detail ? `${base}: ${detail.slice(0, 300)}` : `${base}: ${response.statusText || 'request failed'}`);
 }
 
+/**
+ * Parse a 2xx response body as JSON, but ONLY after confirming the server
+ * actually sent JSON. If an /api request ever 200s with HTML (e.g. a
+ * misconfigured proxy serving the SPA index.html), this surfaces a clear,
+ * actionable error instead of the cryptic `Unexpected token '<' ... is not
+ * valid JSON` crash that response.json() would throw (SENT-2).
+ */
+async function parseJSON<T>(response: Response): Promise<T> {
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.toLowerCase().includes('application/json')) {
+    let snippet = '';
+    try {
+      snippet = (await response.text()).trim().slice(0, 120);
+    } catch {
+      /* body unavailable */
+    }
+    throw new Error(
+      `Expected JSON but received "${contentType || 'unknown content-type'}" ` +
+        `(status ${response.status}). The API request did not reach the backend.` +
+        (snippet ? ` Body began: ${snippet}` : ''),
+    );
+  }
+  return response.json() as Promise<T>;
+}
+
 async function fetchAPI<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(getAPIURL(path), {
     credentials: 'same-origin',
     headers: { Accept: 'application/json' },
     signal,
   });
   if (response.status === 401) throw new UnauthenticatedError();
   if (!response.ok) return failure(response);
-  return response.json() as Promise<T>;
+  return parseJSON<T>(response);
 }
 
 async function mutateAPI<T>(path: string, method: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(getAPIURL(path), {
     method,
     credentials: 'same-origin',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -140,11 +170,11 @@ async function mutateAPI<T>(path: string, method: string, body?: unknown, signal
   });
   if (response.status === 401) throw new UnauthenticatedError();
   if (!response.ok) return failure(response);
-  return response.json() as Promise<T>;
+  return parseJSON<T>(response);
 }
 
 async function mutateVoid(path: string, method: string): Promise<void> {
-  const response = await fetch(path, {
+  const response = await fetch(getAPIURL(path), {
     method,
     credentials: 'same-origin',
     headers: { Accept: 'application/json' },
@@ -161,14 +191,14 @@ async function mutateVoid(path: string, method: string): Promise<void> {
  * silent SSO or the interactive login.
  */
 export async function getMe(signal?: AbortSignal): Promise<MeResponse | null> {
-  const resp = await fetch('api/v1/me', {
+  const resp = await fetch(getAPIURL('api/v1/me'), {
     credentials: 'same-origin',
     headers: { Accept: 'application/json' },
     signal,
   });
   if (resp.status === 401) return null;
   if (!resp.ok) return failure(resp);
-  return resp.json() as Promise<MeResponse>;
+  return parseJSON<MeResponse>(resp);
 }
 
 /** Fetch public app metadata (never requires a session). */
