@@ -115,8 +115,29 @@
     },
     "/profiles/{id}/notifications": {
       "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
-      "get": { "operationId": "listNotifications", "summary": "List a profile's notification designs (Lane C stub — returns [])", "responses": { "200": { "description": "Notification design list" } } },
-      "post": { "operationId": "createNotification", "summary": "Create a notification design (Lane C stub — 501)", "responses": { "501": { "description": "Not implemented" } } }
+      "get": { "operationId": "listNotifications", "summary": "List a profile's notification designs", "responses": { "200": { "description": "Notification design list", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/NotificationDesign" } } } } } } },
+      "post": { "operationId": "createNotification", "summary": "Create a notification design under a profile", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotificationDesignInput" } } } }, "responses": { "201": { "description": "Created design", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotificationDesign" } } } }, "400": { "description": "Validation error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }, "404": { "description": "Profile not found" } } }
+    },
+    "/profiles/{id}/notifications/preview": {
+      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
+      "post": { "operationId": "previewNotification", "summary": "Render subject+body templates against a sample variable set without sending", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PreviewInput" } } } }, "responses": { "200": { "description": "Rendered preview", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PreviewResult" } } } } } }
+    },
+    "/profiles/{id}/notifications/simulate": {
+      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
+      "post": { "operationId": "simulateNotification", "summary": "Drive the delivery dispatcher with a synthetic up/down transition", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SimulateInput" } } } }, "responses": { "200": { "description": "Per-design dispatch summary", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SimulateResult" } } } } } }
+    },
+    "/notification-designs/{id}": {
+      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
+      "get": { "operationId": "getNotificationDesign", "summary": "Fetch one notification design", "responses": { "200": { "description": "Design", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotificationDesign" } } } }, "404": { "description": "Not found" } } },
+      "put": { "operationId": "updateNotificationDesign", "summary": "Replace a notification design's fields", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotificationDesignInput" } } } }, "responses": { "200": { "description": "Updated design", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotificationDesign" } } } }, "404": { "description": "Not found" } } },
+      "delete": { "operationId": "deleteNotificationDesign", "summary": "Delete a notification design", "responses": { "204": { "description": "Deleted" }, "404": { "description": "Not found" } } }
+    },
+    "/notifications": {
+      "get": { "operationId": "listInAppNotifications", "summary": "The caller's in-app notification feed (newest first)", "responses": { "200": { "description": "In-app notification list", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/InAppNotification" } } } } } } }
+    },
+    "/notifications/{id}/read": {
+      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
+      "post": { "operationId": "markNotificationRead", "summary": "Mark an in-app notification as read", "responses": { "204": { "description": "Marked read" }, "404": { "description": "Not found" } } }
     },
     "/profiles/{id}/actions": {
       "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } } ],
@@ -176,6 +197,119 @@
           "total_endpoints": { "type": "integer" },
           "open_outages": { "type": "integer" },
           "evaluated_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "NotificationDesign": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "profile_id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "channel": { "type": "string", "enum": ["email", "webhook", "in_app"] },
+          "subject_template": { "type": "string", "description": "Template for the message subject. Supports {{variables}} — see README." },
+          "body_template": { "type": "string", "description": "Template for the message body. Supports {{variables}} — see README." },
+          "trigger_on": { "type": "string", "enum": ["down", "up", "both"] },
+          "target": { "$ref": "#/components/schemas/NotificationTarget" },
+          "is_enabled": { "type": "boolean" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "NotificationDesignInput": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string" },
+          "channel": { "type": "string", "enum": ["email", "webhook", "in_app"], "default": "in_app" },
+          "subject_template": { "type": "string" },
+          "body_template": { "type": "string" },
+          "trigger_on": { "type": "string", "enum": ["down", "up", "both"], "default": "both" },
+          "target": { "$ref": "#/components/schemas/NotificationTarget" },
+          "is_enabled": { "type": "boolean", "default": true }
+        }
+      },
+      "NotificationTarget": {
+        "type": "object",
+        "description": "Channel-specific delivery target. webhook → url (+headers); email → address + provider_url (+headers); in_app → none.",
+        "properties": {
+          "url": { "type": "string", "description": "webhook channel: the URL the rendered payload is POSTed to." },
+          "address": { "type": "string", "description": "email channel: the recipient address." },
+          "provider_url": { "type": "string", "description": "email channel: the webhook-style email provider endpoint to POST {to,subject,body}." },
+          "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Extra HTTP headers for webhook/email-provider delivery." }
+        }
+      },
+      "PreviewInput": {
+        "type": "object",
+        "properties": {
+          "subject_template": { "type": "string" },
+          "body_template": { "type": "string" },
+          "vars": {
+            "type": "object",
+            "description": "Optional overrides for the sample variable values used in the preview.",
+            "properties": {
+              "endpoint_name": { "type": "string" },
+              "endpoint_url": { "type": "string" },
+              "status": { "type": "string" },
+              "outage_duration": { "type": "string" },
+              "profile_name": { "type": "string" },
+              "checked_at": { "type": "string" }
+            }
+          }
+        }
+      },
+      "PreviewResult": {
+        "type": "object",
+        "properties": {
+          "subject": { "type": "string" },
+          "body": { "type": "string" },
+          "variables": { "type": "array", "items": { "type": "string" }, "description": "The documented variable names available to templates." }
+        }
+      },
+      "SimulateInput": {
+        "type": "object",
+        "required": ["transition"],
+        "properties": {
+          "transition": { "type": "string", "enum": ["down", "up"] },
+          "endpoint_name": { "type": "string" },
+          "endpoint_url": { "type": "string" },
+          "outage_id": { "type": "string", "format": "uuid", "description": "Idempotency key. Omit for a fresh outage; pass a fixed value to prove dedupe." },
+          "duration_seconds": { "type": "integer", "description": "Outage duration to render in {{outage.duration}} (meaningful on an 'up')." }
+        }
+      },
+      "SimulateResult": {
+        "type": "object",
+        "properties": {
+          "outage_id": { "type": "string", "format": "uuid" },
+          "transition": { "type": "string", "enum": ["down", "up"] },
+          "dispatched": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "design_id": { "type": "string", "format": "uuid" },
+                "name": { "type": "string" },
+                "channel": { "type": "string" },
+                "status": { "type": "string", "enum": ["delivered", "failed", "skipped", "deduped"] },
+                "detail": { "type": "string" },
+                "subject": { "type": "string" },
+                "body": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "InAppNotification": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "profile_id": { "type": "string", "format": "uuid", "nullable": true },
+          "design_id": { "type": "string", "format": "uuid", "nullable": true },
+          "endpoint_name": { "type": "string" },
+          "transition": { "type": "string", "enum": ["down", "up", "both"] },
+          "subject": { "type": "string" },
+          "body": { "type": "string" },
+          "is_read": { "type": "boolean" },
+          "created_at": { "type": "string", "format": "date-time" }
         }
       },
       "Error": {

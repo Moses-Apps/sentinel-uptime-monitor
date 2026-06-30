@@ -100,15 +100,23 @@ func TestBuildMux_EndpointsCreateStub(t *testing.T) {
 	}
 }
 
-// A collection stub returns an empty JSON array (a valid empty state).
-func TestBuildMux_NotificationsListStub(t *testing.T) {
+// Lane C is implemented: the notifications list route is registered and, like
+// every /api/v1 route, requires an authenticated identity (401 without one).
+func TestBuildMux_NotificationsRequiresAuth(t *testing.T) {
 	mux := buildMux("/apps/t/s", true, nil, nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/apps/t/s/api/v1/profiles/abc/notifications", nil))
-	if rec.Code != 200 {
-		t.Errorf("notifications list stub status = %d, want 200", rec.Code)
+	if rec.Code != 401 {
+		t.Errorf("notifications list (no identity) = %d, want 401", rec.Code)
 	}
-	if strings.TrimSpace(rec.Body.String()) != "[]" {
-		t.Errorf("notifications list stub body = %q, want []", rec.Body.String())
+}
+
+// The in-app notification feed route is registered and requires auth.
+func TestBuildMux_NotificationFeedRequiresAuth(t *testing.T) {
+	mux := buildMux("/apps/t/s", true, nil, nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/apps/t/s/api/v1/notifications", nil))
+	if rec.Code != 401 {
+		t.Errorf("notification feed (no identity) = %d, want 401", rec.Code)
 	}
 }

@@ -23,7 +23,9 @@
         "/api/v1/admin-area",
         "/api/v1/profiles",
         "/api/v1/endpoints",
-        "/api/v1/status"
+        "/api/v1/status",
+        "/api/v1/notifications",
+        "/api/v1/notification-designs"
       ],
       "publicPaths": [
         "/api/v1/public-info",

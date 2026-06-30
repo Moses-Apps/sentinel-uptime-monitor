@@ -74,6 +74,7 @@ inherit that scope through their `profile_id` foreign key.
 | `0002_endpoints.sql` | `endpoints`, `endpoint_credentials` |
 | `0003_checks_outages.sql` | `checks`, `outages` |
 | `0004_notifications_actions.sql` | `notification_designs`, `platform_actions` |
+| `0005_notification_feed.sql` | `in_app_notifications`, `notification_deliveries` (Lane C runtime) |
 
 ```
 profiles(id uuid pk, tenant_id, owner_user_id, name, description, color,
@@ -105,6 +106,14 @@ notification_designs(id, profile_id fk→profiles, name,
 platform_actions(id, profile_id fk→profiles, name, action_type default chat_prompt,
         prompt_template, trigger_on enum[down,up], is_admin_approved bool default false,
         approved_by, approved_at, is_enabled, created_at, updated_at)
+
+in_app_notifications(id, tenant_id, owner_user_id, profile_id fk→profiles,
+        design_id fk→notification_designs null, endpoint_name,
+        transition enum[down,up,both], subject, body, is_read, created_at)
+
+notification_deliveries(id, design_id fk→notification_designs, outage_id uuid,
+        transition, channel, status, detail, created_at,
+        UNIQUE(design_id, outage_id, transition))         -- idempotency / flap dedupe
 ```
 
 Foreign keys cascade on delete: removing a profile removes its endpoints,
@@ -146,6 +155,72 @@ encode. Errors use a stable `{"error": "<code>"}` envelope; 501 stubs add
 | `DELETE` | `/api/v1/profiles/{id}` | Delete (cascades). |
 | `POST` | `/api/v1/profiles/{id}/select` | Toggle `is_selected`. |
 
+### Custom notifications (SENT-4, Lane C)
+
+The notification designer lets a user attach **per-channel message templates**
+to a profile and have them rendered + delivered when an endpoint transitions
+up or down.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `/api/v1/profiles/{id}/notifications` | List a profile's notification designs. |
+| `POST` | `/api/v1/profiles/{id}/notifications` | Create a design. |
+| `POST` | `/api/v1/profiles/{id}/notifications/preview` | Render templates against a sample (no send). |
+| `POST` | `/api/v1/profiles/{id}/notifications/simulate` | Drive the dispatcher with a synthetic transition. |
+| `GET` | `/api/v1/notification-designs/{id}` | Fetch one design. |
+| `PUT` | `/api/v1/notification-designs/{id}` | Replace a design's fields. |
+| `DELETE` | `/api/v1/notification-designs/{id}` | Delete a design. |
+| `GET` | `/api/v1/notifications` | The caller's in-app notification feed (newest first). |
+| `POST` | `/api/v1/notifications/{id}/read` | Mark an in-app notification read. |
+
+**A design** = `{name, channel, subject_template, body_template, trigger_on,
+target, is_enabled}` where `channel ∈ {email, webhook, in_app}` and
+`trigger_on ∈ {down, up, both}`.
+
+#### Template variables
+
+Templates interpolate a fixed, **whitelist-only** set of `{{variable}}`
+placeholders (no expressions, no function calls — unknown placeholders render
+as the empty string, so a typo never leaks the raw template):
+
+| Variable | Meaning |
+|----------|---------|
+| `{{endpoint.name}}` | The monitored endpoint's name. |
+| `{{endpoint.url}}` | The endpoint's URL. |
+| `{{status}}` | `down` or `up` — the transition direction. |
+| `{{outage.duration}}` | Human duration of the outage (e.g. `4m12s`, `1h03m`). |
+| `{{profile.name}}` | The owning profile's name. |
+| `{{checked_at}}` | RFC3339 timestamp of the probe that produced the transition. |
+
+`POST …/notifications/preview` with `{subject_template, body_template, vars?}`
+returns `{subject, body, variables}` — the live preview the designer UI renders
+as you type. `vars` optionally overrides individual sample values.
+
+#### Channel target shapes (`target` jsonb)
+
+| Channel | `target` fields | Delivery |
+|---------|-----------------|----------|
+| `in_app` | _(none)_ | Persists a row surfaced at `GET /api/v1/notifications`. |
+| `webhook` | `{ "url": "...", "headers": { ... }? }` | `POST`s the rendered payload `{subject, body, channel, endpoint, status, profile_id}` to `url`. |
+| `email` | `{ "address": "...", "provider_url": "...", "headers": { ... }? }` | Platform email is **not** available to app pods, so email is delivered via a **webhook-style email provider**: a `POST {to, subject, body}` to `provider_url`. If `provider_url` is unset the delivery is recorded as `skipped`. |
+
+#### Delivery, idempotency & the Lane B contract
+
+The dispatcher (`internal/notify`) consumes a `Transition{OutageID, ProfileID,
+Kind, EndpointName, EndpointURL, Duration, CheckedAt}` and, for every **enabled**
+design whose `trigger_on` matches the direction, renders and delivers it. It is
+**idempotent per outage transition**: a row in `notification_deliveries` keyed
+`(design_id, outage_id, transition)` is claimed via `INSERT … ON CONFLICT DO
+NOTHING` before delivery, so a flapping endpoint or an at-least-once event
+re-firing the same `outage_id` is **deduped** (reported as `deduped`).
+
+Lane B integrates by calling the `notify.Dispatcher` interface
+(`OnTransition(ctx, Transition)`) after it opens/closes an outage. Until Lane B
+is merged, `notify.NopDispatcher` satisfies the contract (does nothing), and the
+`…/notifications/simulate` endpoint exercises the full render→dispatch→feed path
+against a synthetic transition — pass a fixed `outage_id` twice to observe the
+dedupe.
+
 ### Stubbed for downstream lanes (stable shapes today)
 
 Collection `GET`s return `[]`; writes / item routes return `501
@@ -160,8 +235,6 @@ change**.
 | `POST` | `/api/v1/profiles/{id}/endpoints` | Lane B | `501` |
 | `GET`/`PUT`/`DELETE` | `/api/v1/endpoints/{id}` | Lane B | `501` |
 | `GET` | `/api/v1/endpoints/{id}/checks` | Lane B | `[]` |
-| `GET` | `/api/v1/profiles/{id}/notifications` | Lane C | `[]` |
-| `POST` | `/api/v1/profiles/{id}/notifications` | Lane C | `501` |
 | `GET` | `/api/v1/profiles/{id}/actions` | Lane D | `[]` |
 | `POST` | `/api/v1/profiles/{id}/actions` | Lane D | `501` |
 

@@ -42,13 +42,8 @@ var EndpointItem = notImplemented("lane-b")
 // ChecksList stubs GET /api/v1/endpoints/{id}/checks (append-only series).
 func ChecksList(w http.ResponseWriter, r *http.Request) { emptyList(w, r) }
 
-// --- Lane C: notification designs ---------------------------------------
-
-// NotificationsList stubs GET /api/v1/profiles/{id}/notifications.
-func NotificationsList(w http.ResponseWriter, r *http.Request) { emptyList(w, r) }
-
-// NotificationsCreate stubs POST /api/v1/profiles/{id}/notifications.
-var NotificationsCreate = notImplemented("lane-c")
+// Lane C (notification designs + delivery) is implemented — see
+// internal/handler/notifications.go and internal/notify.
 
 // --- Lane D: platform actions -------------------------------------------
 

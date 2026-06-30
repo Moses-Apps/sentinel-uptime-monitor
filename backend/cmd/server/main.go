@@ -217,9 +217,18 @@ func registerSentinelRoutes(mux *http.ServeMux, basePath string, db *sql.DB) {
 	r("DELETE /api/v1/endpoints/{id}", handler.EndpointItem)
 	r("GET /api/v1/endpoints/{id}/checks", handler.ChecksList)
 
-	// Notification designs (altitude 3) — Lane C stubs.
-	r("GET /api/v1/profiles/{id}/notifications", handler.NotificationsList)
-	r("POST /api/v1/profiles/{id}/notifications", handler.NotificationsCreate)
+	// Notification designs + delivery (altitude 3) — Lane C.
+	notifications := handler.NewNotificationsHandler(db)
+	r("GET /api/v1/profiles/{id}/notifications", notifications.List)
+	r("POST /api/v1/profiles/{id}/notifications", notifications.Create)
+	r("POST /api/v1/profiles/{id}/notifications/preview", notifications.Preview)
+	r("POST /api/v1/profiles/{id}/notifications/simulate", notifications.Simulate)
+	r("GET /api/v1/notification-designs/{id}", notifications.Get)
+	r("PUT /api/v1/notification-designs/{id}", notifications.Update)
+	r("DELETE /api/v1/notification-designs/{id}", notifications.Delete)
+	// In-app notification feed (the in_app delivery channel surfaces here).
+	r("GET /api/v1/notifications", notifications.Feed)
+	r("POST /api/v1/notifications/{id}/read", notifications.MarkRead)
 
 	// Platform actions (altitude 3) — Lane D stubs.
 	r("GET /api/v1/profiles/{id}/actions", handler.ActionsList)
