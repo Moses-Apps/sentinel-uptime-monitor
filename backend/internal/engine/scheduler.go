@@ -227,19 +227,75 @@ type endpointSpec struct {
 	auth     *privateAuth // nil for public endpoints
 }
 
+// ErrEndpointNotFound is returned by CheckNow/loadOne when no endpoint with the
+// requested id exists.
+var ErrEndpointNotFound = errors.New("endpoint not found")
+
+// specCols is the endpoint+credential projection shared by loadEnabled (many
+// rows) and loadOne (one row). expected_status_codes (INTEGER[]) and
+// request_headers (JSONB) are read as text and parsed in Go to stay free of
+// array/json driver dependencies; a private endpoint's credential columns are
+// LEFT-JOINed and parsed into endpointSpec.auth.
+const specCols = `e.id, e.url, e.method, e.expected_status_codes::text,
+	coalesce(e.expected_body_regex, ''), e.interval_seconds,
+	e.timeout_seconds, e.request_headers::text, e.kind,
+	c.id, coalesce(c.keycloak_issuer, ''), coalesce(c.keycloak_client_id, ''),
+	coalesce(c.username, ''), c.secret_ciphertext, c.secret_nonce`
+
+// scanSpecRow scans the specCols projection into an endpointSpec. It accepts
+// both *sql.Rows and *sql.Row so loadEnabled and loadOne share one decoder.
+func scanSpecRow(sc interface{ Scan(dest ...any) error }) (endpointSpec, error) {
+	var (
+		id, url, method, codesText, bodyRegex, headersText, kind string
+		intervalSec, timeoutSec                                  int
+		credID                                                   sql.NullString
+		issuer, clientID, username                               string
+		ciphertext, nonce                                        []byte
+	)
+	if err := sc.Scan(&id, &url, &method, &codesText, &bodyRegex,
+		&intervalSec, &timeoutSec, &headersText, &kind,
+		&credID, &issuer, &clientID, &username, &ciphertext, &nonce); err != nil {
+		return endpointSpec{}, err
+	}
+	interval := time.Duration(intervalSec) * time.Second
+	if interval < minInterval {
+		interval = minInterval
+	}
+	es := endpointSpec{
+		spec: Spec{
+			ID:                  id,
+			URL:                 url,
+			Method:              method,
+			ExpectedStatusCodes: parseIntArray(codesText),
+			ExpectedBodyRegex:   bodyRegex,
+			TimeoutSeconds:      timeoutSec,
+			RequestHeaders:      parseHeaders(headersText),
+		},
+		interval: interval,
+	}
+	if kind == "private" && credID.Valid {
+		es.auth = &privateAuth{
+			credID:     credID.String,
+			issuer:     issuer,
+			clientID:   clientID,
+			username:   username,
+			ciphertext: ciphertext,
+			nonce:      nonce,
+		}
+	} else if kind == "private" {
+		// Private endpoint without a credentials row: synthesise an empty
+		// auth so the probe reports a clear "credentials not configured"
+		// DOWN rather than silently treating it as public.
+		es.auth = &privateAuth{}
+	}
+	return es, nil
+}
+
 // loadEnabled reads every enabled endpoint across all profiles (the deploy is
-// pinned to one tenant), PUBLIC and PRIVATE alike. expected_status_codes
-// (INTEGER[]) and request_headers (JSONB) are read as text and parsed here to
-// stay free of array/json driver dependencies. A private endpoint's credential
-// columns are LEFT-JOINed; when present they populate endpointSpec.auth so the
-// probe authenticates before requesting the protected URL.
+// pinned to one tenant), PUBLIC and PRIVATE alike.
 func (s *Scheduler) loadEnabled(ctx context.Context) ([]endpointSpec, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT e.id, e.url, e.method, e.expected_status_codes::text,
-		        coalesce(e.expected_body_regex, ''), e.interval_seconds,
-		        e.timeout_seconds, e.request_headers::text, e.kind,
-		        c.id, coalesce(c.keycloak_issuer, ''), coalesce(c.keycloak_client_id, ''),
-		        coalesce(c.username, ''), c.secret_ciphertext, c.secret_nonce
+		`SELECT `+specCols+`
 		   FROM endpoints e
 		   LEFT JOIN endpoint_credentials c ON c.endpoint_id = e.id
 		  WHERE e.is_enabled`)
@@ -250,52 +306,61 @@ func (s *Scheduler) loadEnabled(ctx context.Context) ([]endpointSpec, error) {
 
 	var out []endpointSpec
 	for rows.Next() {
-		var (
-			id, url, method, codesText, bodyRegex, headersText, kind string
-			intervalSec, timeoutSec                                  int
-			credID                                                   sql.NullString
-			issuer, clientID, username                               string
-			ciphertext, nonce                                        []byte
-		)
-		if err := rows.Scan(&id, &url, &method, &codesText, &bodyRegex,
-			&intervalSec, &timeoutSec, &headersText, &kind,
-			&credID, &issuer, &clientID, &username, &ciphertext, &nonce); err != nil {
+		es, err := scanSpecRow(rows)
+		if err != nil {
 			return nil, err
-		}
-		interval := time.Duration(intervalSec) * time.Second
-		if interval < minInterval {
-			interval = minInterval
-		}
-		es := endpointSpec{
-			spec: Spec{
-				ID:                  id,
-				URL:                 url,
-				Method:              method,
-				ExpectedStatusCodes: parseIntArray(codesText),
-				ExpectedBodyRegex:   bodyRegex,
-				TimeoutSeconds:      timeoutSec,
-				RequestHeaders:      parseHeaders(headersText),
-			},
-			interval: interval,
-		}
-		if kind == "private" && credID.Valid {
-			es.auth = &privateAuth{
-				credID:     credID.String,
-				issuer:     issuer,
-				clientID:   clientID,
-				username:   username,
-				ciphertext: ciphertext,
-				nonce:      nonce,
-			}
-		} else if kind == "private" {
-			// Private endpoint without a credentials row: synthesise an empty
-			// auth so the probe reports a clear "credentials not configured"
-			// DOWN rather than silently treating it as public.
-			es.auth = &privateAuth{}
 		}
 		out = append(out, es)
 	}
 	return out, rows.Err()
+}
+
+// loadOne reads a single endpoint (regardless of its is_enabled flag) so a
+// manual "check now" works even on a paused endpoint. Returns ErrEndpointNotFound
+// when no row matches.
+func (s *Scheduler) loadOne(ctx context.Context, endpointID string) (endpointSpec, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT `+specCols+`
+		   FROM endpoints e
+		   LEFT JOIN endpoint_credentials c ON c.endpoint_id = e.id
+		  WHERE e.id = $1`, endpointID)
+	es, err := scanSpecRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return endpointSpec{}, ErrEndpointNotFound
+	}
+	return es, err
+}
+
+// CheckNow runs an immediate probe for one endpoint, persists the result
+// (recording a `checks` row and reconciling outage state exactly like a
+// scheduled probe), and returns the Result. It backs the manual "check now"
+// API. A private endpoint is authenticated first; an auth failure is recorded
+// as a DOWN check with a non-secret reason, mirroring runProbe. It returns
+// ErrEndpointNotFound when the endpoint does not exist.
+func (s *Scheduler) CheckNow(ctx context.Context, endpointID string) (Result, error) {
+	es, err := s.loadOne(ctx, endpointID)
+	if err != nil {
+		return Result{}, err
+	}
+	spec := es.spec
+
+	if es.auth != nil {
+		token, terr := s.ensureToken(ctx, es.auth)
+		if terr != nil {
+			res := Result{Status: status.Down, Error: "authentication failed: " + terr.Error()}
+			if perr := s.persist(ctx, spec.ID, res); perr != nil {
+				return Result{}, perr
+			}
+			return res, nil
+		}
+		spec.RequestHeaders = withBearer(spec.RequestHeaders, token)
+	}
+
+	res := probe(ctx, s.client, spec, s.now)
+	if err := s.persist(ctx, spec.ID, res); err != nil {
+		return Result{}, err
+	}
+	return res, nil
 }
 
 // tokenCacheEntry is the JSON persisted in endpoint_credentials.token_cache. It

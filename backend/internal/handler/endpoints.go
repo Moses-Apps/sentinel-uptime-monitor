@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -13,18 +14,39 @@ import (
 	"github.com/moses-platform/fullstack-oidc/internal/config"
 )
 
+// CheckRunner triggers an immediate probe of a single endpoint and records the
+// result, reconciling outage state exactly like a scheduled probe. It is
+// implemented by the monitoring engine's *engine.Scheduler and injected so the
+// handler package stays free of an engine import. A nil CheckRunner disables
+// the manual "check now" route (it returns 503 instead of panicking).
+type CheckRunner interface {
+	CheckNow(ctx context.Context, endpointID string) (CheckResult, error)
+}
+
+// CheckResult is the minimal, engine-agnostic outcome of a manual probe that
+// RunCheck echoes back to the caller. It mirrors engine.Result's exported
+// fields without importing the engine package.
+type CheckResult struct {
+	Status     string
+	StatusCode int
+	LatencyMS  int
+	Error      string
+}
+
 // EndpointsHandler serves the PUBLIC-endpoint CRUD (altitude 3) and the
 // append-only check series that Lane B's monitoring engine produces. Every
 // row is reached through its profile, so it inherits the profile's tenant_id
 // scoping — every authenticated user in the tenant (and the tenant-acting
 // agent) can see and mutate endpoints under any profile in the shared space.
 type EndpointsHandler struct {
-	db *sql.DB
+	db      *sql.DB
+	checker CheckRunner // nil ⇒ manual "check now" route is disabled (503)
 }
 
-// NewEndpointsHandler builds an EndpointsHandler.
-func NewEndpointsHandler(db *sql.DB) *EndpointsHandler {
-	return &EndpointsHandler{db: db}
+// NewEndpointsHandler builds an EndpointsHandler. checker backs the manual
+// "check now" route; pass nil to disable it (e.g. in tests).
+func NewEndpointsHandler(db *sql.DB, checker CheckRunner) *EndpointsHandler {
+	return &EndpointsHandler{db: db, checker: checker}
 }
 
 // Endpoint is the wire shape of a monitored endpoint.
@@ -300,13 +322,13 @@ func (h *EndpointsHandler) Checks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rows, err = h.db.QueryContext(r.Context(),
-			`SELECT id, endpoint_id, checked_at, status, status_code, latency_ms, coalesce(error, '')
+			`SELECT id, endpoint_id, checked_at, status::text, status_code, latency_ms, coalesce(error, '')
 			   FROM checks WHERE endpoint_id = $1 AND checked_at >= $2
 			  ORDER BY checked_at DESC LIMIT $3`,
 			id, since, limit)
 	} else {
 		rows, err = h.db.QueryContext(r.Context(),
-			`SELECT id, endpoint_id, checked_at, status, status_code, latency_ms, coalesce(error, '')
+			`SELECT id, endpoint_id, checked_at, status::text, status_code, latency_ms, coalesce(error, '')
 			   FROM checks WHERE endpoint_id = $1
 			  ORDER BY checked_at DESC LIMIT $2`,
 			id, limit)
@@ -327,7 +349,59 @@ func (h *EndpointsHandler) Checks(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, c)
 	}
+	if err := rows.Err(); err != nil {
+		writeError(w, http.StatusInternalServerError, "scan_failed")
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// RunCheck triggers an immediate probe of an endpoint owned by the caller,
+// records the result through the monitoring engine (so it appears in the
+// subsequent GET .../checks history and updates the outage/traffic-light
+// state), and returns the freshly recorded check. The frontend "check now"
+// button POSTs here. It NEVER 404s for an existing endpoint.
+func (h *EndpointsHandler) RunCheck(w http.ResponseWriter, r *http.Request) {
+	if !owner(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	if _, err := h.fetchOwned(r, id); errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed")
+		return
+	}
+
+	if h.checker == nil {
+		// No engine wired (e.g. tests / degraded boot): fail clearly rather
+		// than panicking on a nil interface.
+		writeError(w, http.StatusServiceUnavailable, "check_unavailable")
+		return
+	}
+	if _, err := h.checker.CheckNow(r.Context(), id); err != nil {
+		writeError(w, http.StatusInternalServerError, "check_failed")
+		return
+	}
+
+	// Echo the just-recorded check (newest row for this endpoint). A concurrent
+	// scheduled probe could in theory beat ours to "newest", but either row is a
+	// valid, freshly recorded check — the manual trigger's contract is "a check
+	// ran and is now in the history", which holds regardless.
+	row := h.db.QueryRowContext(r.Context(),
+		`SELECT id, endpoint_id, checked_at, status::text, status_code, latency_ms, coalesce(error, '')
+		   FROM checks WHERE endpoint_id = $1
+		  ORDER BY checked_at DESC LIMIT 1`, id)
+	var c Check
+	if err := row.Scan(&c.ID, &c.EndpointID, &c.CheckedAt, &c.Status,
+		&c.StatusCode, &c.LatencyMS, &c.Error); err != nil {
+		// The probe ran and persisted; we just couldn't read it back. Still a
+		// success from the caller's perspective.
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "recorded"})
+		return
+	}
+	writeJSON(w, http.StatusCreated, c)
 }
 
 // profileInTenant reports whether the given profile exists in the shared

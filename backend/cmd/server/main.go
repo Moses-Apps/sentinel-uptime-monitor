@@ -103,7 +103,7 @@ func main() {
 	scheduler.Start(rootCtx)
 
 	entriesHandler := handler.NewEntriesHandler(db)
-	mux := buildMux(basePath, oidcCfg.Enabled(), entriesHandler, db, credCipher)
+	mux := buildMux(basePath, oidcCfg.Enabled(), entriesHandler, db, credCipher, checkRunner{scheduler})
 
 	// Middleware order (outermost first):
 	//   Logging -> CORS -> MosesHeaders -> OIDCAuth -> mux
@@ -157,7 +157,25 @@ func main() {
 // /health and /api/openapi.json are mounted at BOTH the canonical root
 // and the base-path alias. See ../../README.md "deployed-app path
 // contract".
-func buildMux(basePath string, oidcEnabled bool, entriesHandler *handler.EntriesHandler, db *sql.DB, credCipher *cred.Cipher) *http.ServeMux {
+// checkRunner adapts *engine.Scheduler to handler.CheckRunner, translating the
+// engine's Result into the handler's engine-agnostic CheckResult so the handler
+// package never imports the engine.
+type checkRunner struct{ s *engine.Scheduler }
+
+func (c checkRunner) CheckNow(ctx context.Context, endpointID string) (handler.CheckResult, error) {
+	res, err := c.s.CheckNow(ctx, endpointID)
+	if err != nil {
+		return handler.CheckResult{}, err
+	}
+	return handler.CheckResult{
+		Status:     string(res.Status),
+		StatusCode: res.StatusCode,
+		LatencyMS:  res.LatencyMS,
+		Error:      res.Error,
+	}, nil
+}
+
+func buildMux(basePath string, oidcEnabled bool, entriesHandler *handler.EntriesHandler, db *sql.DB, credCipher *cred.Cipher, checker handler.CheckRunner) *http.ServeMux {
 	mux := http.NewServeMux()
 
 	// Health — canonical (K8s probe bypasses the ingress) + alias.
@@ -189,7 +207,7 @@ func buildMux(basePath string, oidcEnabled bool, entriesHandler *handler.Entries
 	mux.HandleFunc(basePath+"/api/v1/entries", entriesHandler.Entries)
 	mux.HandleFunc(basePath+"/api/v1/admin-area", handler.AdminArea)
 
-	registerSentinelRoutes(mux, basePath, db, credCipher)
+	registerSentinelRoutes(mux, basePath, db, credCipher, checker)
 
 	// Catch-all for any unmatched /api/* path: a JSON 404 instead of the
 	// ServeMux default text/plain "404 page not found", so a browser fetch()
@@ -210,10 +228,10 @@ func buildMux(basePath string, oidcEnabled bool, entriesHandler *handler.Entries
 // Lanes B/C/D replace in place. Every route requires an authenticated OIDC
 // session (gated by access.oidc.protectedPaths in moses-app.config.json).
 // Method+wildcard patterns use the Go 1.22+ ServeMux router.
-func registerSentinelRoutes(mux *http.ServeMux, basePath string, db *sql.DB, credCipher *cred.Cipher) {
+func registerSentinelRoutes(mux *http.ServeMux, basePath string, db *sql.DB, credCipher *cred.Cipher, checker handler.CheckRunner) {
 	profiles := handler.NewProfilesHandler(db)
 	statusH := handler.NewStatusHandler(db)
-	endpoints := handler.NewEndpointsHandler(db)
+	endpoints := handler.NewEndpointsHandler(db, checker)
 	credentials := handler.NewCredentialsHandler(db, credCipher)
 
 	r := func(pattern string, h http.HandlerFunc) {
@@ -241,6 +259,7 @@ func registerSentinelRoutes(mux *http.ServeMux, basePath string, db *sql.DB, cre
 	r("PUT /api/v1/endpoints/{id}", endpoints.Update)
 	r("DELETE /api/v1/endpoints/{id}", endpoints.Delete)
 	r("GET /api/v1/endpoints/{id}/checks", endpoints.Checks)
+	r("POST /api/v1/endpoints/{id}/check", endpoints.RunCheck)
 
 	// Private-endpoint credential vault (Lane B). The password is write-only:
 	// PUT sets/rotates it (encrypted at rest), GET returns metadata only, and
