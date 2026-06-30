@@ -1,24 +1,26 @@
 .app-layout {
   display: grid;
-  grid-template-columns: 264px 1fr;
+  grid-template-columns: 1fr 264px;
   min-height: 100vh;
   background: var(--color-page-background);
 }
 
-/* ---- Sidebar (glass) ---- */
+/* ---- Sidebar (glass) — pinned to the RIGHT column ---- */
 .sidebar {
   position: sticky;
   top: 0;
   height: 100vh;
+  grid-column: 2;
+  grid-row: 1;
   background: var(--surface-glass);
   backdrop-filter: blur(16px) saturate(140%);
   -webkit-backdrop-filter: blur(16px) saturate(140%);
-  border-right: 1px solid var(--color-border-subtle);
+  border-left: 1px solid var(--color-border-subtle);
   display: flex;
   flex-direction: column;
   transition: width var(--dur) var(--ease-out);
 }
-.sidebar.closed { width: 72px; grid-column: 1; }
+.sidebar.closed { width: 72px; grid-column: 2; }
 
 .sidebar-header {
   padding: var(--spacing-5) var(--spacing-5);
@@ -76,7 +78,7 @@
 /* emerald accent bar on the active route */
 .nav-link.active::before {
   content: '';
-  position: absolute; left: -2px; top: 50%; transform: translateY(-50%);
+  position: absolute; right: -2px; left: auto; top: 50%; transform: translateY(-50%);
   height: 60%; width: 3px; border-radius: 999px;
   background: var(--color-brand-primary);
   box-shadow: 0 0 12px rgba(var(--color-primary-rgb), 0.7);
@@ -107,8 +109,8 @@
   border: 1px dashed var(--color-border-strong);
 }
 
-/* ---- Main ---- */
-.main-content { display: flex; flex-direction: column; min-height: 100vh; }
+/* ---- Main (LEFT column, content centred) ---- */
+.main-content { grid-column: 1; grid-row: 1; display: flex; flex-direction: column; min-height: 100vh; }
 
 .app-header {
   position: sticky;
@@ -216,13 +218,15 @@
 @media (max-width: 768px) {
   .app-layout { grid-template-columns: 1fr; }
   .sidebar {
-    position: fixed; top: 0; left: 0; height: 100vh; width: 264px; z-index: 1000;
-    transform: translateX(-100%);
+    position: fixed; top: 0; right: 0; left: auto; height: 100vh; width: 264px; z-index: 1000;
+    transform: translateX(100%);
   }
   .sidebar.open { transform: translateX(0); box-shadow: var(--shadow-xl); }
-  .sidebar.closed { transform: translateX(-100%); }
+  .sidebar.closed { transform: translateX(100%); }
   .app-header { padding-right: var(--spacing-6); }
+  /* hamburger sits on the right edge so it points at the right-hand drawer */
   .mobile-menu-toggle {
+    order: 99; margin-left: var(--spacing-3);
     display: inline-flex; align-items: center; justify-content: center;
     min-width: 44px; min-height: 44px;
     padding: var(--spacing-2);
