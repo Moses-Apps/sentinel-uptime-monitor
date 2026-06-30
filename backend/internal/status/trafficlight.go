@@ -21,6 +21,18 @@ const (
 // RedThreshold is the age at/after which an open outage escalates to red.
 const RedThreshold = 5 * time.Minute
 
+// CheckStatus is the verdict of a single probe, mirroring the `check_status`
+// Postgres enum (`up` / `down`).
+type CheckStatus string
+
+const (
+	// Up — the probe met the expected status code (and body, if configured).
+	Up CheckStatus = "up"
+	// Down — the probe failed: wrong status, body mismatch, timeout, or
+	// transport error.
+	Down CheckStatus = "down"
+)
+
 // OpenOutage is the minimal projection of an open outage needed to compute
 // the light: when it started. (A closed outage never affects the light.)
 type OpenOutage struct {
@@ -47,4 +59,37 @@ func Aggregate(open []OpenOutage, now time.Time) Light {
 		}
 	}
 	return light
+}
+
+// severity ranks a Light so the worst can be selected. Higher is more severe.
+func severity(l Light) int {
+	switch l {
+	case Red:
+		return 2
+	case Yellow:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// Worst returns the most severe Light among its arguments — the rollup used to
+// combine per-endpoint lights into a profile severity, and per-profile
+// severities into the overall Overview light. It is the second half of the
+// single-source-of-truth rule: Aggregate decides one group from its open
+// outages; Worst combines already-decided groups. An empty argument list is
+// GREEN (the intentional empty state).
+//
+//	Worst()                    == Green
+//	Worst(Green, Green)        == Green
+//	Worst(Green, Yellow)       == Yellow
+//	Worst(Yellow, Red, Green)  == Red
+func Worst(lights ...Light) Light {
+	out := Green
+	for _, l := range lights {
+		if severity(l) > severity(out) {
+			out = l
+		}
+	}
+	return out
 }

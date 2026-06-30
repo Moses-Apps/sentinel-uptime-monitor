@@ -54,3 +54,26 @@ func TestAggregate(t *testing.T) {
 		})
 	}
 }
+
+func TestWorst(t *testing.T) {
+	cases := []struct {
+		name string
+		in   []Light
+		want Light
+	}{
+		{"no lights is green", nil, Green},
+		{"all green is green", []Light{Green, Green}, Green},
+		{"green and yellow is yellow", []Light{Green, Yellow}, Yellow},
+		{"yellow and green is yellow", []Light{Yellow, Green}, Yellow},
+		{"any red wins", []Light{Yellow, Red, Green}, Red},
+		{"red and yellow is red", []Light{Red, Yellow}, Red},
+		{"single yellow", []Light{Yellow}, Yellow},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Worst(tc.in...); got != tc.want {
+				t.Fatalf("Worst(%v) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
