@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { deriveHealth, stateLabel, timeAgo } from './status';
+import { deriveHealth, formatDuration, stateLabel, timeAgo } from './status';
 import type { Check, Endpoint } from '../api/client';
 
 function endpoint(over: Partial<Endpoint> = {}): Endpoint {
@@ -81,5 +81,22 @@ describe('timeAgo', () => {
     expect(timeAgo('2026-06-30T11:59:55Z', now)).toBe('just now');
     expect(timeAgo('2026-06-30T11:58:00Z', now)).toBe('2m ago');
     expect(timeAgo('2026-06-30T10:00:00Z', now)).toBe('2h ago');
+  });
+});
+
+describe('formatDuration', () => {
+  const now = Date.parse('2026-06-30T12:00:00Z');
+  it('returns a dash for missing/invalid starts', () => {
+    expect(formatDuration(null, now)).toBe('—');
+    expect(formatDuration('not-a-date', now)).toBe('—');
+  });
+  it('formats seconds, minutes, and hours with the red threshold crossing', () => {
+    expect(formatDuration('2026-06-30T11:59:48Z', now)).toBe('12s');
+    expect(formatDuration('2026-06-30T11:55:48Z', now)).toBe('4m 12s'); // < 5m → yellow band
+    expect(formatDuration('2026-06-30T11:53:30Z', now)).toBe('6m 30s'); // >= 5m → red band
+    expect(formatDuration('2026-06-30T10:57:00Z', now)).toBe('1h 03m');
+  });
+  it('never goes negative for a future start', () => {
+    expect(formatDuration('2026-06-30T12:00:30Z', now)).toBe('0s');
   });
 });

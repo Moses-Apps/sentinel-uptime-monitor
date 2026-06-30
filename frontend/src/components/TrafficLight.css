@@ -41,6 +41,59 @@
   filter: blur(1px);
 }
 
+/* The state glyph (check / alert / cross) — status without relying on color. */
+.tl-glyph {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(10, 15, 30, 0.82);
+  filter: drop-shadow(0 1px 1px rgba(255, 255, 255, 0.35));
+}
+
+/* The lamp breathes while degraded so a problem state catches the eye even in
+   peripheral vision; transitions keep color changes smooth between states. */
+.tl-lamp {
+  transition: background var(--dur-slow) var(--ease-out), box-shadow var(--dur-slow) var(--ease-out);
+}
+.traffic-light-lg.tl-degraded .tl-lamp {
+  animation: tlBreathe 2.2s var(--ease-out) infinite;
+}
+@keyframes tlBreathe {
+  0%, 100% {
+    box-shadow:
+      0 0 0 1px rgba(var(--tl-rgb), 0.45),
+      0 0 26px 4px rgba(var(--tl-rgb), 0.40),
+      inset 0 -6px 14px rgba(0, 0, 0, 0.35);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgba(var(--tl-rgb), 0.6),
+      0 0 44px 12px rgba(var(--tl-rgb), 0.65),
+      inset 0 -6px 14px rgba(0, 0, 0, 0.35);
+  }
+}
+
+/* Interactive (clickable) hero light. */
+.tl-interactive {
+  cursor: pointer;
+  background: none;
+  border: none;
+  padding: 0;
+  border-radius: 50%;
+  transition: transform var(--dur) var(--ease-out);
+}
+.tl-interactive:hover { transform: scale(1.03); }
+.tl-interactive:focus-visible {
+  outline: 2px solid var(--color-brand-primary);
+  outline-offset: 6px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .traffic-light-lg.tl-degraded .tl-lamp { animation: none; }
+  .tl-interactive:hover { transform: none; }
+}
+
 /* The radar ring: a quiet concentric pulse, only when live. */
 .tl-ring {
   position: absolute;
@@ -55,6 +108,9 @@
 .tl-live .tl-ring {
   animation: tlPulse 2.6s var(--ease-out) infinite;
 }
+.tl-live .tl-ring-2 { animation-delay: 1.3s; }
+/* The header pip keeps a single quiet ring. */
+.traffic-light-sm .tl-ring-2 { display: none; }
 
 @keyframes tlPulse {
   0%   { transform: scale(0.62); opacity: 0.7; }

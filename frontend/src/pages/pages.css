@@ -433,6 +433,122 @@
 .profile-chip:hover { border-color: var(--chip, var(--color-brand-primary)); color: var(--color-text-primary); }
 .profile-chip-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--chip, var(--color-brand-primary)); box-shadow: 0 0 8px var(--chip, var(--color-brand-primary)); }
 
+/* ============================ D2 — Overview ============================== */
+
+/* Hero meta row: live freshness + refresh + details toggle. */
+.overview-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-3);
+  margin-top: var(--spacing-4);
+}
+.overview-updated {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+.live-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--color-brand-primary);
+  box-shadow: 0 0 8px var(--color-brand-primary);
+}
+.live-dot-busy { animation: liveBlink 0.9s var(--ease-out) infinite; }
+@keyframes liveBlink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+.chev-open { transform: rotate(90deg); transition: transform var(--dur) var(--ease-out); }
+
+/* Severity dot — shared by drill-down + the profile select list. Meaning is
+   carried by title/aria, not by hue alone. */
+.sev-dot {
+  flex: none;
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+}
+.sev-green  { background: var(--status-up);   box-shadow: 0 0 8px rgba(var(--status-up-rgb), 0.7); }
+.sev-yellow { background: var(--status-warn); box-shadow: 0 0 8px rgba(var(--status-warn-rgb), 0.7); }
+.sev-red {
+  background: var(--status-down);
+  box-shadow: 0 0 0 0 rgba(var(--status-down-rgb), 0.5);
+  animation: sevPulse 1.8s var(--ease-out) infinite;
+}
+@keyframes sevPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(var(--status-down-rgb), 0.45); }
+  50% { box-shadow: 0 0 0 5px rgba(var(--status-down-rgb), 0); }
+}
+@media (prefers-reduced-motion: reduce) { .sev-red { animation: none; } }
+
+/* Drill-down: which profiles/endpoints are degraded and for how long. */
+.drilldown { border-color: var(--color-border-strong); }
+.drill-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--spacing-4); }
+.drill-profile {
+  padding: var(--spacing-4);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border-subtle);
+  border-left: 3px solid var(--chip, var(--color-border-strong));
+  background: var(--color-secondary-background);
+}
+.drill-profile-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--spacing-3); margin-bottom: var(--spacing-3);
+}
+.drill-profile-name { display: inline-flex; align-items: center; gap: var(--spacing-2); font-family: var(--font-display); font-weight: 600; }
+.drill-profile-name a { color: var(--color-text-primary); }
+.drill-profile-name a:hover { color: var(--color-brand-primary); }
+.drill-endpoints { list-style: none; margin: 0 0 var(--spacing-3) 0; padding: 0; display: flex; flex-direction: column; gap: var(--spacing-2); }
+.drill-endpoint {
+  display: flex; align-items: center; gap: var(--spacing-3);
+  padding: var(--spacing-2) var(--spacing-3);
+  border-radius: var(--radius-md);
+  background: var(--color-primary-background);
+  border: 1px solid var(--color-border-subtle);
+}
+.drill-endpoint-name { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: var(--font-size-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drill-duration {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  font-family: var(--font-mono); font-size: var(--font-size-xs); font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 0.18em 0.55em; border-radius: 999px;
+}
+.drill-yellow .drill-duration { color: var(--status-warn); background: var(--status-warn-bg); }
+.drill-red .drill-duration { color: var(--status-down); background: var(--status-down-bg); }
+.drill-link { display: inline-flex; align-items: center; gap: 4px; font-size: var(--font-size-sm); font-weight: 600; }
+
+/* Profile select list (mark which profiles feed the light). */
+.select-hint { margin: 0 0 var(--spacing-3) 0; font-size: var(--font-size-sm); color: var(--color-text-tertiary); }
+.select-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--spacing-2); }
+.select-row {
+  display: flex; align-items: center; gap: var(--spacing-3);
+  padding: var(--spacing-3) var(--spacing-4);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-primary-background);
+  transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+.select-row.is-selected {
+  border-color: rgba(var(--color-primary-rgb), 0.5);
+  background: linear-gradient(0deg, var(--color-brand-primary-light), transparent), var(--color-primary-background);
+}
+.select-row:hover { border-color: var(--color-border-strong); }
+.select-row-main { display: flex; align-items: center; gap: var(--spacing-3); flex: 1; min-width: 0; background-image: none; }
+.select-row-main:hover .select-row-name { color: var(--color-brand-primary); }
+.select-row-name { font-family: var(--font-display); font-weight: 600; color: var(--color-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-row-status { display: inline-flex; align-items: center; gap: var(--spacing-3); flex: none; }
+.degraded-count {
+  font-family: var(--font-mono); font-size: var(--font-size-xs); font-weight: 600;
+  color: var(--status-down); background: var(--status-down-bg);
+  padding: 0.18em 0.6em; border-radius: 999px;
+  border: 1px solid rgba(var(--status-down-rgb), 0.3);
+}
+.badge-muted {
+  font-family: var(--font-mono); font-size: var(--font-size-xs);
+  letter-spacing: 0.04em; text-transform: uppercase;
+  color: var(--color-text-tertiary);
+}
+
 /* ---- Profile list (Profiles page) ---- */
 .profile-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--spacing-3); }
 .profile-row {
@@ -654,6 +770,8 @@
 
 @media (max-width: 640px) {
   .overview-hero { flex-direction: column; text-align: center; gap: var(--spacing-5); }
+  .overview-meta { justify-content: center; }
+  .drill-endpoint { flex-wrap: wrap; }
   .profile-row { flex-wrap: wrap; }
   .field-row { flex-direction: column; }
   .field-method { width: 100%; }
