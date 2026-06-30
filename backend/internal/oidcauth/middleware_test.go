@@ -531,6 +531,56 @@ func TestSessionFromClaims_TokenExpWins(t *testing.T) {
 	}
 }
 
+func TestSessionFromTokens_RefreshDecouplesLifetime(t *testing.T) {
+	cfg := enabledCfg()
+	// Short access token (~5 min) but a 30 min refresh token.
+	c := &Claims{Subject: "u", Expiry: time.Now().Add(5 * time.Minute).Unix()}
+	tok := &tokenResponse{
+		ExpiresIn:        300,
+		RefreshToken:     "the-refresh-token",
+		RefreshExpiresIn: 1800,
+	}
+	s := sessionFromTokens(c, cfg, tok)
+
+	// Session/cookie lifetime must follow the REFRESH token, not the access token.
+	if delta := time.Until(time.Unix(s.Expiry, 0)); delta < 20*time.Minute {
+		t.Errorf("session expiry should track the 30m refresh token, got %v", delta)
+	}
+	// AccessExpiry must stay pinned to the short access token (refresh trigger).
+	if delta := time.Until(time.Unix(s.AccessExpiry, 0)); delta > 6*time.Minute {
+		t.Errorf("AccessExpiry should track the 5m access token, got %v", delta)
+	}
+	if s.AccessExpiry >= s.Expiry {
+		t.Errorf("AccessExpiry (%d) must be sooner than Expiry (%d)", s.AccessExpiry, s.Expiry)
+	}
+	// Refresh token stored ENCRYPTED, never in clear, and decryptable.
+	if s.RefreshToken == "" || s.RefreshToken == "the-refresh-token" {
+		t.Errorf("refresh token must be stored encrypted, got %q", s.RefreshToken)
+	}
+	if got := decryptToken(s.RefreshToken, cfg.CookieSecret); got != "the-refresh-token" {
+		t.Errorf("encrypted refresh token did not round-trip: %q", got)
+	}
+	if !s.NeedsRefresh(time.Now().Add(6 * time.Minute)) {
+		t.Errorf("session should need a refresh once past the access-token expiry")
+	}
+}
+
+func TestSessionFromTokens_NoRefreshTokenStaysShortLived(t *testing.T) {
+	cfg := enabledCfg()
+	tokExp := time.Now().Add(10 * time.Minute)
+	c := &Claims{Subject: "u", Expiry: tokExp.Unix()}
+	s := sessionFromTokens(c, cfg, &tokenResponse{ExpiresIn: 600}) // no refresh_token
+	if s.Expiry != tokExp.Unix() {
+		t.Errorf("without a refresh token the session must stay capped to the access exp")
+	}
+	if s.RefreshToken != "" {
+		t.Errorf("no refresh token should be stored, got %q", s.RefreshToken)
+	}
+	if s.NeedsRefresh(time.Now().Add(11 * time.Minute)) {
+		t.Errorf("a non-refreshable session must never report NeedsRefresh")
+	}
+}
+
 func TestSessionFromClaims_RolesProjected(t *testing.T) {
 	cfg := enabledCfg() // ClientID app-client
 	c := &Claims{

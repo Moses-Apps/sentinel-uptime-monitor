@@ -25,6 +25,7 @@ import {
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useMe, usePublicInfo } from '../api/hooks';
+import { setUnauthenticatedHandler } from '../api/queryClient';
 import { queryKeys } from '../api/queryKeys';
 import type { MeResponse, PublicInfo } from '../api/client';
 import { attemptSilentSSO, startInteractiveLogin, logout } from './silentSSO';
@@ -68,6 +69,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const me = meQuery.data ?? null;
   const info = infoQuery.data ?? null;
+
+  // A 401 on ANY protected query (e.g. the status poll after the access-token
+  // boundary) re-arms the silent probe and re-reads `me`. Re-reading `me` makes
+  // it resolve anonymous, which drives the bootstrap effect below to run silent
+  // SSO exactly once — a single clean re-auth instead of a 401 busy-loop.
+  useEffect(() => {
+    setUnauthenticatedHandler(() => {
+      silentTried.current = false;
+      void qc.invalidateQueries({ queryKey: queryKeys.me });
+    });
+    return () => setUnauthenticatedHandler(null);
+  }, [qc]);
 
   // Bootstrap orchestration (an imperative side-effect, NOT data-into-useState:
   // the data lives in Query). When the `me` query settles to anonymous and a

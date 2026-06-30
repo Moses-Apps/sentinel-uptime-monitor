@@ -42,6 +42,7 @@ import {
   deleteAction,
   approveAction,
   unapproveAction,
+  UnauthenticatedError,
   type ProfileInput,
   type EndpointInput,
   type NotificationInput,
@@ -60,13 +61,25 @@ export function usePublicInfo() {
   return useQuery({ queryKey: queryKeys.publicInfo, queryFn: ({ signal }) => getPublicInfo(signal) });
 }
 
-/** Overview traffic light. Gated by auth state and polled while mounted. */
+/**
+ * Overview traffic light. Gated by auth state and polled while mounted.
+ *
+ * The poll interval BACKS OFF on a 401: if the last fetch threw
+ * UnauthenticatedError (the session lapsed mid-session), polling stops instead
+ * of hammering the endpoint every 15s. The query client's cache handler runs a
+ * single silent re-auth; once `me` is re-established `enabled` flips back on and
+ * polling resumes. This is the fix for the 401 console flood.
+ */
 export function useStatus(enabled: boolean) {
   return useQuery({
     queryKey: queryKeys.status,
     queryFn: ({ signal }) => getStatus(signal),
     enabled,
-    refetchInterval: enabled ? 15_000 : false,
+    refetchInterval: (query) => {
+      if (!enabled) return false;
+      if (query.state.error instanceof UnauthenticatedError) return false;
+      return 15_000;
+    },
   });
 }
 

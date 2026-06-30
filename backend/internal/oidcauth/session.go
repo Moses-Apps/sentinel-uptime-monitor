@@ -1,6 +1,8 @@
 package oidcauth
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -69,7 +71,30 @@ type Session struct {
 	Roles    []string `json:"roles"` // resource_access.<client>.roles snapshot
 	Expiry   int64    `json:"exp"`   // unix seconds — session hard expiry
 	IssuedAt int64    `json:"iat"`
+
+	// AccessExpiry is the underlying OIDC access/ID-token expiry (unix
+	// seconds). It is SOONER than Expiry whenever a refresh token is held:
+	// the BFF session lives as long as the refresh token (capped 8h), but the
+	// access token expires every ~15 min. When `now` reaches AccessExpiry the
+	// middleware silently refreshes the token set before serving. Zero when
+	// not tracked (legacy / no token info).
+	AccessExpiry int64 `json:"aexp,omitempty"`
+
+	// RefreshToken is the OIDC refresh token, AES-GCM ENCRYPTED at rest in the
+	// cookie (the cookie is HMAC-signed but its payload is otherwise readable,
+	// so the refresh token is encrypted, never stored in clear). Empty when the
+	// IdP issued no refresh token — the session then behaves as a short-lived,
+	// non-refreshable session (legacy behaviour).
+	RefreshToken string `json:"rtok,omitempty"`
+
+	// RefreshExpiry is the refresh token's own expiry (unix seconds); it is the
+	// upper bound the session Expiry is capped to.
+	RefreshExpiry int64 `json:"rexp,omitempty"`
 }
+
+// refreshSkew renews the access token slightly BEFORE it actually expires so a
+// request landing right on the boundary is not racing the IdP's clock.
+const refreshSkew = 30 * time.Second
 
 // Valid reports whether the session is structurally usable and unexpired.
 func (s *Session) Valid(now time.Time) bool {
@@ -77,6 +102,17 @@ func (s *Session) Valid(now time.Time) bool {
 		return false
 	}
 	return now.Before(time.Unix(s.Expiry, 0))
+}
+
+// NeedsRefresh reports whether the session is still valid but its underlying
+// access token has reached (or is within refreshSkew of) its expiry AND a
+// refresh token is held — i.e. the middleware should silently renew the token
+// set before serving. Sessions without a refresh token never need a refresh.
+func (s *Session) NeedsRefresh(now time.Time) bool {
+	if s == nil || s.RefreshToken == "" || s.AccessExpiry == 0 {
+		return false
+	}
+	return now.Add(refreshSkew).After(time.Unix(s.AccessExpiry, 0))
 }
 
 // cookiePath returns the Path attribute for the app's cookies. It is ALWAYS
@@ -265,6 +301,59 @@ func clearStateCookie(w http.ResponseWriter, cfg Config, state string) {
 		SameSite: sessionSameSite,
 		MaxAge:   -1,
 	})
+}
+
+// --- refresh-token encryption at rest --------------------------------
+//
+// The session cookie is HMAC-signed (tamper-proof) but its payload is
+// base64, not encrypted — fine for the projected ID-token claims, which are
+// not secret. A refresh token IS a bearer secret, so it is encrypted with
+// AES-256-GCM under a key derived from the cookie secret before being placed
+// in the cookie. The signing HMAC still covers the (encrypted) value, so a
+// tampered ciphertext fails both the GCM tag and the cookie HMAC.
+
+// tokenAEAD builds the AES-256-GCM AEAD keyed by SHA-256(cookie secret).
+func tokenAEAD(secret []byte) (cipher.AEAD, error) {
+	key := sha256.Sum256(secret)
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+// encryptToken seals plain with AES-256-GCM, returning base64url(nonce||ct).
+func encryptToken(plain string, secret []byte) (string, error) {
+	aead, err := tokenAEAD(secret)
+	if err != nil {
+		return "", err
+	}
+	nonce := randomBytes(aead.NonceSize())
+	sealed := aead.Seal(nonce, nonce, []byte(plain), nil)
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
+}
+
+// decryptToken reverses encryptToken. It returns "" on any failure (wrong key,
+// truncated, tampered) so callers degrade to a clean re-auth instead of using a
+// corrupt token.
+func decryptToken(enc string, secret []byte) string {
+	if enc == "" {
+		return ""
+	}
+	aead, err := tokenAEAD(secret)
+	if err != nil {
+		return ""
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(enc)
+	if err != nil || len(raw) < aead.NonceSize() {
+		return ""
+	}
+	nonce, ct := raw[:aead.NonceSize()], raw[aead.NonceSize():]
+	pt, err := aead.Open(nil, nonce, ct, nil)
+	if err != nil {
+		return ""
+	}
+	return string(pt)
 }
 
 // randomBytes returns n cryptographically-random bytes.

@@ -86,6 +86,54 @@ func TestSessionValid(t *testing.T) {
 	}
 }
 
+func TestTokenEncryptRoundTrip(t *testing.T) {
+	plain := "a-refresh-token.with.dots-and_chars"
+	enc, err := encryptToken(plain, testSecret)
+	if err != nil {
+		t.Fatalf("encryptToken: %v", err)
+	}
+	if enc == "" || strings.Contains(enc, plain) {
+		t.Fatalf("ciphertext must not be empty or contain the plaintext: %q", enc)
+	}
+	if got := decryptToken(enc, testSecret); got != plain {
+		t.Errorf("decryptToken = %q, want %q", got, plain)
+	}
+	// Wrong key must not decrypt.
+	if got := decryptToken(enc, []byte("ffffffffffffffffffffffffffffffff")); got != "" {
+		t.Errorf("decryptToken with wrong key returned %q, want \"\"", got)
+	}
+	// Garbage / empty input degrades to "".
+	if got := decryptToken("not-base64-%%%", testSecret); got != "" {
+		t.Errorf("decryptToken(garbage) = %q, want \"\"", got)
+	}
+	if got := decryptToken("", testSecret); got != "" {
+		t.Errorf("decryptToken(\"\") = %q, want \"\"", got)
+	}
+}
+
+func TestNeedsRefresh(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name string
+		s    *Session
+		want bool
+	}{
+		{"nil", nil, false},
+		{"no refresh token", &Session{AccessExpiry: now.Add(-time.Minute).Unix()}, false},
+		{"no access expiry", &Session{RefreshToken: "enc"}, false},
+		{"access not yet expired", &Session{RefreshToken: "enc", AccessExpiry: now.Add(time.Hour).Unix()}, false},
+		{"access expired", &Session{RefreshToken: "enc", AccessExpiry: now.Add(-time.Minute).Unix()}, true},
+		{"within skew window", &Session{RefreshToken: "enc", AccessExpiry: now.Add(10 * time.Second).Unix()}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.s.NeedsRefresh(now); got != c.want {
+				t.Errorf("NeedsRefresh() = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 // The session cookie MUST be HttpOnly, Secure (by default), SameSite=Lax,
 // and Path=/. These attributes are the security contract from the ticket.
 func TestSetSessionCookie_Attributes(t *testing.T) {

@@ -333,6 +333,74 @@ func TestExchangeCode(t *testing.T) {
 	}
 }
 
+func TestRefreshToken(t *testing.T) {
+	var gotForm url.Values
+	var gotAuthHeader string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		gotForm = r.PostForm
+		gotAuthHeader = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"at2","id_token":"idt2","expires_in":300,` +
+			`"refresh_token":"rt2","refresh_expires_in":1800,"token_type":"Bearer"}`))
+	}))
+	defer srv.Close()
+
+	p := &provider{
+		cfg:        Config{ClientID: "app-client", ClientSecret: "topsecret"},
+		tokenURL:   srv.URL,
+		httpClient: srv.Client(),
+	}
+	tok, err := p.refreshToken(context.Background(), "the-refresh-token")
+	if err != nil {
+		t.Fatalf("refreshToken: %v", err)
+	}
+	if tok.IDToken != "idt2" || tok.RefreshToken != "rt2" || tok.RefreshExpiresIn != 1800 {
+		t.Errorf("unexpected token response: %+v", tok)
+	}
+	if gotForm.Get("grant_type") != "refresh_token" {
+		t.Errorf("grant_type = %q, want refresh_token", gotForm.Get("grant_type"))
+	}
+	if gotForm.Get("refresh_token") != "the-refresh-token" {
+		t.Errorf("refresh_token not forwarded: %q", gotForm.Get("refresh_token"))
+	}
+	if gotAuthHeader == "" || !strings.HasPrefix(gotAuthHeader, "Basic ") {
+		t.Errorf("confidential client must send HTTP Basic auth, got %q", gotAuthHeader)
+	}
+}
+
+func TestRefreshToken_ErrorResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"refresh token expired"}`))
+	}))
+	defer srv.Close()
+	p := &provider{
+		cfg:        Config{ClientID: "c", ClientSecret: "s"},
+		tokenURL:   srv.URL,
+		httpClient: srv.Client(),
+	}
+	if _, err := p.refreshToken(context.Background(), "stale"); err == nil {
+		t.Errorf("refreshToken should error when the IdP rejects the refresh token")
+	}
+}
+
+func TestRefreshToken_NoIDToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"at","expires_in":300,"token_type":"Bearer"}`))
+	}))
+	defer srv.Close()
+	p := &provider{
+		cfg:        Config{ClientID: "c", ClientSecret: "s"},
+		tokenURL:   srv.URL,
+		httpClient: srv.Client(),
+	}
+	if _, err := p.refreshToken(context.Background(), "rt"); err == nil {
+		t.Errorf("refreshToken should error when no id_token is returned")
+	}
+}
+
 func TestExchangeCode_ErrorResponse(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)

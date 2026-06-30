@@ -137,6 +137,24 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 		sess, sessErr := readSessionCookie(r, m.cfg)
 		sessionValid := sessErr == nil && sess.Valid(time.Now())
 
+		// Silent access-token refresh: the BFF session outlives the short
+		// access token (it is bound to the refresh token, capped 8h), so when a
+		// still-valid session's access token has expired we renew the token set
+		// transparently and re-issue the cookie BEFORE serving. This is the fix
+		// for protected XHR (e.g. the /api/v1/status poll) 401ing at the
+		// ~15 min access-token boundary. A failed refresh means the SSO session
+		// is gone — treat the session as expired so the caller re-authenticates
+		// once, rather than serving a stale identity.
+		if sessionValid && sess.NeedsRefresh(time.Now()) {
+			if refreshed := m.refreshSession(r.Context(), sess); refreshed != nil {
+				if err := setSessionCookie(w, m.cfg, refreshed); err == nil {
+					sess = refreshed
+				}
+			} else {
+				sessionValid = false
+			}
+		}
+
 		dec, interAppUserID := m.classify(r, sess, sessionValid)
 		switch dec {
 		case decisionPublic:
@@ -430,7 +448,7 @@ func (m *Middleware) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sess := sessionFromClaims(claims, m.cfg, tok.ExpiresIn)
+	sess := sessionFromTokens(claims, m.cfg, tok)
 	if err := setSessionCookie(w, m.cfg, sess); err != nil {
 		http.Error(w, "session error", http.StatusInternalServerError)
 		return
@@ -490,8 +508,73 @@ func sessionFromClaims(c *Claims, cfg Config, expiresIn int) *Session {
 		Username: c.Username,
 		Roles:    c.RolesForClient(cfg.ClientID),
 		Expiry:   exp.Unix(),
-		IssuedAt: now.Unix(),
+		// AccessExpiry tracks the underlying access/ID-token expiry so the
+		// refresh path knows when to renew. With no refresh token this equals
+		// Expiry (the session simply ends at the access-token boundary).
+		AccessExpiry: exp.Unix(),
+		IssuedAt:     now.Unix(),
 	}
+}
+
+// sessionFromTokens builds the session stored after a login/refresh. It starts
+// from sessionFromClaims (which pins AccessExpiry to the short access-token
+// expiry) and, WHEN a refresh token is present, extends the session/cookie
+// lifetime to the refresh token's lifetime (capped at 8h) and stores the
+// refresh token encrypted. Decoupling the cookie lifetime from the ~15 min
+// access-token lifetime is what keeps the browser sending the cookie so the
+// middleware can renew transparently — fixing the post-expiry 401 flood.
+//
+// With NO refresh token the result is identical to the legacy short-lived
+// session (Expiry == access expiry), so non-refreshable IdPs degrade safely.
+func sessionFromTokens(c *Claims, cfg Config, tok *tokenResponse) *Session {
+	s := sessionFromClaims(c, cfg, tok.ExpiresIn)
+	if tok.RefreshToken == "" {
+		return s
+	}
+	now := time.Now()
+	sessExp := now.Add(8 * time.Hour) // hard cap
+	if tok.RefreshExpiresIn > 0 {
+		if rexp := now.Add(time.Duration(tok.RefreshExpiresIn) * time.Second); rexp.Before(sessExp) {
+			sessExp = rexp
+		}
+	}
+	enc, err := encryptToken(tok.RefreshToken, cfg.CookieSecret)
+	if err != nil {
+		// Encryption failure is unexpected; fall back to the short-lived,
+		// non-refreshable session rather than storing a clear-text token.
+		log.Printf("oidcauth: refresh-token encryption failed: %v — session not refreshable", err)
+		return s
+	}
+	s.Expiry = sessExp.Unix()
+	s.RefreshExpiry = sessExp.Unix()
+	s.RefreshToken = enc
+	return s
+}
+
+// refreshSession silently renews an expiring session via the refresh-token
+// grant. It returns a fresh Session (new claims, new access expiry, rotated
+// refresh token) on success, or nil on ANY failure — caller then treats the
+// session as expired and re-authenticates.
+func (m *Middleware) refreshSession(ctx context.Context, old *Session) *Session {
+	raw := decryptToken(old.RefreshToken, m.cfg.CookieSecret)
+	if raw == "" {
+		return nil
+	}
+	if err := m.provider.discover(ctx); err != nil {
+		log.Printf("oidcauth: refresh discovery failed: %v", err)
+		return nil
+	}
+	tok, err := m.provider.refreshToken(ctx, raw)
+	if err != nil {
+		log.Printf("oidcauth: token refresh failed: %v", err)
+		return nil
+	}
+	claims, err := m.provider.verifyIDToken(ctx, tok.IDToken)
+	if err != nil {
+		log.Printf("oidcauth: refreshed id_token verification failed: %v", err)
+		return nil
+	}
+	return sessionFromTokens(claims, m.cfg, tok)
 }
 
 // firstNonEmpty returns the first argument whose trimmed value is non-empty,

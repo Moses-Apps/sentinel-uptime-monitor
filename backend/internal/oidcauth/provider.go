@@ -217,8 +217,15 @@ type tokenResponse struct {
 	IDToken     string `json:"id_token"`
 	TokenType   string `json:"token_type"`
 	ExpiresIn   int    `json:"expires_in"`
-	Error       string `json:"error"`
-	ErrorDesc   string `json:"error_description"`
+	// RefreshToken + RefreshExpiresIn drive the BFF's silent access-token
+	// renewal: the refresh token is stored (encrypted) in the session and the
+	// session/cookie lifetime is bound to RefreshExpiresIn (capped 8h) so the
+	// cookie outlives the short access token and the middleware can refresh
+	// transparently before each access expiry.
+	RefreshToken     string `json:"refresh_token"`
+	RefreshExpiresIn int    `json:"refresh_expires_in"`
+	Error            string `json:"error"`
+	ErrorDesc        string `json:"error_description"`
 }
 
 // exchangeCode runs the authorization-code grant against the INTERNAL
@@ -260,6 +267,49 @@ func (p *provider) exchangeCode(ctx context.Context, code, redirectURI, codeVeri
 	}
 	if resp.StatusCode != http.StatusOK || tr.IDToken == "" {
 		return nil, fmt.Errorf("oidcauth: token exchange failed (HTTP %d, no id_token)", resp.StatusCode)
+	}
+	return &tr, nil
+}
+
+// refreshToken runs the refresh-token grant against the INTERNAL token
+// endpoint. It is a confidential-client exchange (HTTP Basic client creds),
+// returning a fresh token set — including a (rotated) refresh token and a new
+// id_token the caller re-verifies. A non-OK response, an OAuth error, or a
+// missing id_token is returned as an error so the middleware can fall back to
+// a clean re-authentication rather than serving a stale identity.
+func (p *provider) refreshToken(ctx context.Context, refreshToken string) (*tokenResponse, error) {
+	form := url.Values{}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", refreshToken)
+	form.Set("client_id", p.cfg.ClientID)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.tokenURL,
+		strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	req.SetBasicAuth(p.cfg.ClientID, p.cfg.ClientSecret)
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("oidcauth: token refresh: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	var tr tokenResponse
+	if err := json.Unmarshal(body, &tr); err != nil {
+		return nil, fmt.Errorf("oidcauth: parse refresh response (HTTP %d): %w", resp.StatusCode, err)
+	}
+	if tr.Error != "" {
+		return nil, fmt.Errorf("oidcauth: refresh endpoint error %q: %s", tr.Error, tr.ErrorDesc)
+	}
+	if resp.StatusCode != http.StatusOK || tr.IDToken == "" {
+		return nil, fmt.Errorf("oidcauth: token refresh failed (HTTP %d, no id_token)", resp.StatusCode)
 	}
 	return &tr, nil
 }
