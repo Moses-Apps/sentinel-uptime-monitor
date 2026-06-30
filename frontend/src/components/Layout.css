@@ -20,7 +20,7 @@
   flex-direction: column;
   transition: width var(--dur) var(--ease-out);
 }
-.sidebar.closed { width: 72px; grid-column: 2; }
+.sidebar.closed { width: 72px; grid-column: 2; justify-self: end; }
 
 .sidebar-header {
   padding: var(--spacing-5) var(--spacing-5);
