@@ -19,7 +19,16 @@ export type IconName =
   | 'x'
   | 'chevron'
   | 'user'
-  | 'signal';
+  | 'signal'
+  | 'lock'
+  | 'send'
+  | 'play'
+  | 'shield'
+  | 'rotate'
+  | 'mail'
+  | 'webhook'
+  | 'code'
+  | 'alert';
 
 const paths: Record<IconName, ReactElement> = {
   // radar pulse — the app's monitoring signature
@@ -51,6 +60,32 @@ const paths: Record<IconName, ReactElement> = {
     </>
   ),
   signal: <path d="M5 19v-3M10 19v-7M15 19v-11M20 19V4" />,
+  lock: (
+    <>
+      <rect x="5" y="11" width="14" height="9" rx="2" />
+      <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+    </>
+  ),
+  send: <path d="M21 3 10.5 13.5M21 3l-6.5 18-4-8-8-4L21 3Z" />,
+  play: <path d="M7 4v16l13-8L7 4Z" />,
+  shield: <path d="M12 3 5 6v6c0 4 3 7 7 9 4-2 7-5 7-9V6l-7-3Z" />,
+  rotate: <path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5" />,
+  mail: (
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="m3 7 9 6 9-6" />
+    </>
+  ),
+  webhook: (
+    <>
+      <circle cx="7" cy="8" r="2.2" />
+      <circle cx="17" cy="8" r="2.2" />
+      <circle cx="12" cy="17" r="2.2" />
+      <path d="M8.6 9.6 11 15M15.4 9.6 13 15M9.2 8h5.6" />
+    </>
+  ),
+  code: <path d="M9 8 5 12l4 4M15 8l4 4-4 4" />,
+  alert: <path d="M12 3 2 20h20L12 3ZM12 10v5M12 18h.01" />,
 };
 
 export interface IconProps {

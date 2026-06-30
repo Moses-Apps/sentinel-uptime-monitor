@@ -76,6 +76,17 @@ export function getErrorMessage(e: unknown): string {
   return 'Unexpected error';
 }
 
+/**
+ * True when an error is the backend's "documented stub" 501 (a route a
+ * downstream lane will fill in). The profile workspace uses this to show a
+ * calm "delivered by the … lane" note instead of a red error banner, so the
+ * UI degrades gracefully while building against the contract.
+ */
+export function isNotImplemented(e: unknown): boolean {
+  const m = getErrorMessage(e);
+  return m.includes('API error 501') || m.includes('not_implemented');
+}
+
 // Build a rich error from a non-2xx response, surfacing the server's body.
 async function failure(response: Response): Promise<never> {
   let detail = '';
@@ -165,3 +176,212 @@ export const deleteProfile = (id: string) =>
 
 export const selectProfile = (id: string) =>
   mutateAPI<Profile>(`api/v1/profiles/${encodeURIComponent(id)}/select`, 'POST');
+
+// ===========================================================================
+// Altitude 3 — endpoints, checks, notification designs, platform actions.
+// These consume the documented B1/B2/C1/C2 route contract. While those lanes
+// are still stubs the collection GETs return `[]` and writes return 501; the
+// UI handles both (see isNotImplemented) and builds against the real shapes.
+// Item routes follow the same `/api/v1/<collection>/{id}` shape as endpoints.
+// RELATIVE paths only — never a leading slash.
+// ===========================================================================
+
+const eid = encodeURIComponent;
+
+// ---- Endpoints (B1 public, B2 private) -------------------------------------
+
+export type EndpointKind = 'public' | 'private';
+
+/** Non-secret metadata about a private endpoint's stored credential. */
+export interface CredentialMeta {
+  auth_type: string;
+  keycloak_issuer: string;
+  keycloak_client_id: string;
+  username: string;
+  /** Whether a secret is stored. The secret itself is NEVER returned. */
+  has_secret: boolean;
+  updated_at?: string;
+}
+
+export interface Endpoint {
+  id: string;
+  profile_id: string;
+  name: string;
+  kind: EndpointKind;
+  url: string;
+  method: string;
+  expected_status_codes: number[];
+  expected_body_regex: string | null;
+  interval_seconds: number;
+  timeout_seconds: number;
+  request_headers: Record<string, string>;
+  is_enabled: boolean;
+  created_at: string;
+  updated_at: string;
+  /** Present for private endpoints (metadata only, never the secret). */
+  credential?: CredentialMeta | null;
+}
+
+/** Write-only credential block for private endpoints. */
+export interface CredentialInput {
+  keycloak_issuer: string;
+  keycloak_client_id: string;
+  username: string;
+  /** Plaintext password — sent on set/rotate only; omit to keep the stored one. */
+  password?: string;
+}
+
+export interface EndpointInput {
+  name: string;
+  kind: EndpointKind;
+  url: string;
+  method: string;
+  expected_status_codes: number[];
+  expected_body_regex?: string | null;
+  interval_seconds: number;
+  timeout_seconds: number;
+  request_headers: Record<string, string>;
+  is_enabled: boolean;
+  /** For private endpoints — the (write-only) credential to set on create. */
+  credential?: CredentialInput;
+}
+
+/** A single probe result (append-only series). */
+export interface Check {
+  id: string;
+  endpoint_id: string;
+  checked_at: string;
+  status: 'up' | 'down';
+  status_code: number | null;
+  latency_ms: number | null;
+  error: string | null;
+}
+
+export const listEndpoints = (profileId: string, signal?: AbortSignal) =>
+  fetchAPI<Endpoint[]>(`api/v1/profiles/${eid(profileId)}/endpoints`, signal);
+
+export const createEndpoint = (profileId: string, input: EndpointInput) =>
+  mutateAPI<Endpoint>(`api/v1/profiles/${eid(profileId)}/endpoints`, 'POST', input);
+
+export const updateEndpoint = (id: string, input: EndpointInput) =>
+  mutateAPI<Endpoint>(`api/v1/endpoints/${eid(id)}`, 'PUT', input);
+
+export const deleteEndpoint = (id: string) =>
+  mutateVoid(`api/v1/endpoints/${eid(id)}`, 'DELETE');
+
+/** Set or rotate a private endpoint's write-only credential (B2 contract). */
+export const setEndpointCredential = (id: string, input: CredentialInput) =>
+  mutateAPI<Endpoint>(`api/v1/endpoints/${eid(id)}/credentials`, 'PUT', input);
+
+/** Trigger an immediate probe ("check now"). Best-effort; may be a stub. */
+export const checkEndpointNow = (id: string) =>
+  mutateAPI<Check>(`api/v1/endpoints/${eid(id)}/check`, 'POST');
+
+export const listChecks = (endpointId: string, signal?: AbortSignal) =>
+  fetchAPI<Check[]>(`api/v1/endpoints/${eid(endpointId)}/checks`, signal);
+
+// ---- Notification designs (C1) ---------------------------------------------
+
+export type NotificationChannel = 'email' | 'webhook' | 'in_app';
+export type NotificationTrigger = 'down' | 'up' | 'both';
+
+export interface NotificationDesign {
+  id: string;
+  profile_id: string;
+  name: string;
+  channel: NotificationChannel;
+  subject_template: string;
+  body_template: string;
+  trigger_on: NotificationTrigger;
+  target: Record<string, unknown>;
+  is_enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NotificationInput {
+  name: string;
+  channel: NotificationChannel;
+  subject_template: string;
+  body_template: string;
+  trigger_on: NotificationTrigger;
+  target: Record<string, unknown>;
+  is_enabled: boolean;
+}
+
+/** What the C1 render-preview endpoint returns. */
+export interface RenderedPreview {
+  subject: string;
+  body: string;
+}
+
+export const listNotifications = (profileId: string, signal?: AbortSignal) =>
+  fetchAPI<NotificationDesign[]>(`api/v1/profiles/${eid(profileId)}/notifications`, signal);
+
+export const createNotification = (profileId: string, input: NotificationInput) =>
+  mutateAPI<NotificationDesign>(`api/v1/profiles/${eid(profileId)}/notifications`, 'POST', input);
+
+export const updateNotification = (id: string, input: NotificationInput) =>
+  mutateAPI<NotificationDesign>(`api/v1/notifications/${eid(id)}`, 'PUT', input);
+
+export const deleteNotification = (id: string) =>
+  mutateVoid(`api/v1/notifications/${eid(id)}`, 'DELETE');
+
+/** Server-side live preview (C1). Falls back to a local render on failure. */
+export const previewNotification = (
+  profileId: string,
+  draft: Pick<NotificationInput, 'channel' | 'subject_template' | 'body_template'> & {
+    vars?: Record<string, string>;
+  },
+  signal?: AbortSignal,
+) => mutateAPI<RenderedPreview>(`api/v1/profiles/${eid(profileId)}/notifications/preview`, 'POST', draft, signal);
+
+/** Fire a one-off test delivery for a saved design. Best-effort. */
+export const testNotification = (id: string) =>
+  mutateAPI<{ delivered: boolean; detail?: string }>(`api/v1/notifications/${eid(id)}/test`, 'POST');
+
+// ---- Platform actions (C2, admin-gated) ------------------------------------
+
+export type ActionTrigger = 'down' | 'up';
+
+export interface PlatformAction {
+  id: string;
+  profile_id: string;
+  name: string;
+  action_type: string;
+  prompt_template: string;
+  trigger_on: ActionTrigger;
+  is_admin_approved: boolean;
+  approved_by: string | null;
+  approved_at: string | null;
+  is_enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ActionInput {
+  name: string;
+  action_type: string;
+  prompt_template: string;
+  trigger_on: ActionTrigger;
+  is_enabled: boolean;
+}
+
+export const listActions = (profileId: string, signal?: AbortSignal) =>
+  fetchAPI<PlatformAction[]>(`api/v1/profiles/${eid(profileId)}/actions`, signal);
+
+export const createAction = (profileId: string, input: ActionInput) =>
+  mutateAPI<PlatformAction>(`api/v1/profiles/${eid(profileId)}/actions`, 'POST', input);
+
+export const updateAction = (id: string, input: ActionInput) =>
+  mutateAPI<PlatformAction>(`api/v1/actions/${eid(id)}`, 'PUT', input);
+
+export const deleteAction = (id: string) =>
+  mutateVoid(`api/v1/actions/${eid(id)}`, 'DELETE');
+
+/** Admin-only approval toggle (server enforces; UI hides for non-admins). */
+export const approveAction = (id: string) =>
+  mutateAPI<PlatformAction>(`api/v1/actions/${eid(id)}/approve`, 'POST');
+
+export const unapproveAction = (id: string) =>
+  mutateAPI<PlatformAction>(`api/v1/actions/${eid(id)}/unapprove`, 'POST');
