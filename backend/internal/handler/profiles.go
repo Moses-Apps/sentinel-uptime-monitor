@@ -13,9 +13,10 @@ import (
 
 // ProfilesHandler serves the Notification Profiles CRUD + select-toggle —
 // the only fully-implemented Sentinel resource in the foundation. Every row
-// is scoped by BOTH the deploy-pinned tenant id (config.SelfTenantID) and the
-// authenticated OIDC subject (owner_user_id), so one user never sees or
-// mutates another's profiles. Handlers are thin: validate, query, encode.
+// is scoped by the deploy-pinned tenant id (config.SelfTenantID) ONLY: all
+// authenticated users in the tenant — and the tenant-acting agent — share one
+// space, so a profile created by any of them is visible and editable by all.
+// Handlers are thin: validate, query, encode.
 type ProfilesHandler struct {
 	db *sql.DB
 }
@@ -38,28 +39,30 @@ type Profile struct {
 
 const defaultProfileColor = "#5B8DEF"
 
-// owner extracts the authenticated subject, or writes 401 and returns ok=false.
-func owner(w http.ResponseWriter, r *http.Request) (sub string, ok bool) {
+// owner is the authentication gate for protected routes: it requires an
+// authenticated caller (writing 401 and returning ok=false otherwise), but
+// ownership / visibility no longer depend on the subject — all authenticated
+// tenant users and the tenant-acting agent see the same shared data set.
+func owner(w http.ResponseWriter, r *http.Request) (ok bool) {
 	id := oidcauth.IdentityFrom(r.Context())
 	if !id.Authenticated || id.Subject == "" {
 		writeError(w, http.StatusUnauthorized, "unauthenticated")
-		return "", false
+		return false
 	}
-	return id.Subject, true
+	return true
 }
 
-// List returns the caller's profiles, newest first.
+// List returns the tenant's profiles, newest first.
 func (h *ProfilesHandler) List(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	rows, err := h.db.QueryContext(r.Context(),
 		`SELECT id, name, description, color, is_selected, created_at, updated_at
 		   FROM profiles
-		  WHERE tenant_id = $1 AND owner_user_id = $2
+		  WHERE tenant_id = $1
 		  ORDER BY created_at DESC`,
-		config.SelfTenantID(), sub)
+		config.SelfTenantID())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "query_failed")
 		return
@@ -84,10 +87,9 @@ type profileInput struct {
 	Color       string `json:"color"`
 }
 
-// Create inserts a new profile owned by the caller.
+// Create inserts a new profile in the shared tenant space.
 func (h *ProfilesHandler) Create(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	var in profileInput
@@ -106,10 +108,10 @@ func (h *ProfilesHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	var p Profile
 	err := h.db.QueryRowContext(r.Context(),
-		`INSERT INTO profiles (tenant_id, owner_user_id, name, description, color)
-		 VALUES ($1, $2, $3, $4, $5)
+		`INSERT INTO profiles (tenant_id, name, description, color)
+		 VALUES ($1, $2, $3, $4)
 		 RETURNING id, name, description, color, is_selected, created_at, updated_at`,
-		config.SelfTenantID(), sub, name, strings.TrimSpace(in.Description), color).
+		config.SelfTenantID(), name, strings.TrimSpace(in.Description), color).
 		Scan(&p.ID, &p.Name, &p.Description, &p.Color, &p.IsSelected, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "insert_failed")
@@ -118,13 +120,12 @@ func (h *ProfilesHandler) Create(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, p)
 }
 
-// Get returns a single profile owned by the caller.
+// Get returns a single profile in the shared tenant space.
 func (h *ProfilesHandler) Get(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
-	p, err := h.fetch(r, sub, r.PathValue("id"))
+	p, err := h.fetch(r, r.PathValue("id"))
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
@@ -139,8 +140,7 @@ func (h *ProfilesHandler) Get(w http.ResponseWriter, r *http.Request) {
 // Update renames / re-describes / re-colors a profile. Absent fields are left
 // unchanged (a PATCH-like PUT — the UI sends the full object).
 func (h *ProfilesHandler) Update(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	var in profileInput
@@ -160,10 +160,10 @@ func (h *ProfilesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	var p Profile
 	err := h.db.QueryRowContext(r.Context(),
 		`UPDATE profiles
-		    SET name = $3, description = $4, color = $5, updated_at = now()
-		  WHERE tenant_id = $1 AND owner_user_id = $2 AND id = $6
+		    SET name = $2, description = $3, color = $4, updated_at = now()
+		  WHERE tenant_id = $1 AND id = $5
 		 RETURNING id, name, description, color, is_selected, created_at, updated_at`,
-		config.SelfTenantID(), sub, name, strings.TrimSpace(in.Description), color, r.PathValue("id")).
+		config.SelfTenantID(), name, strings.TrimSpace(in.Description), color, r.PathValue("id")).
 		Scan(&p.ID, &p.Name, &p.Description, &p.Color, &p.IsSelected, &p.CreatedAt, &p.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found")
@@ -178,13 +178,12 @@ func (h *ProfilesHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 // Delete removes a profile (cascading to its endpoints/notifications/actions).
 func (h *ProfilesHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	res, err := h.db.ExecContext(r.Context(),
-		`DELETE FROM profiles WHERE tenant_id = $1 AND owner_user_id = $2 AND id = $3`,
-		config.SelfTenantID(), sub, r.PathValue("id"))
+		`DELETE FROM profiles WHERE tenant_id = $1 AND id = $2`,
+		config.SelfTenantID(), r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "delete_failed")
 		return
@@ -199,17 +198,16 @@ func (h *ProfilesHandler) Delete(w http.ResponseWriter, r *http.Request) {
 // Select flips a profile's is_selected flag. The Overview traffic light
 // aggregates the endpoints of the currently-selected profiles.
 func (h *ProfilesHandler) Select(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	var p Profile
 	err := h.db.QueryRowContext(r.Context(),
 		`UPDATE profiles
 		    SET is_selected = NOT is_selected, updated_at = now()
-		  WHERE tenant_id = $1 AND owner_user_id = $2 AND id = $3
+		  WHERE tenant_id = $1 AND id = $2
 		 RETURNING id, name, description, color, is_selected, created_at, updated_at`,
-		config.SelfTenantID(), sub, r.PathValue("id")).
+		config.SelfTenantID(), r.PathValue("id")).
 		Scan(&p.ID, &p.Name, &p.Description, &p.Color, &p.IsSelected, &p.CreatedAt, &p.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found")
@@ -222,13 +220,13 @@ func (h *ProfilesHandler) Select(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, p)
 }
 
-func (h *ProfilesHandler) fetch(r *http.Request, sub, id string) (Profile, error) {
+func (h *ProfilesHandler) fetch(r *http.Request, id string) (Profile, error) {
 	var p Profile
 	err := h.db.QueryRowContext(r.Context(),
 		`SELECT id, name, description, color, is_selected, created_at, updated_at
 		   FROM profiles
-		  WHERE tenant_id = $1 AND owner_user_id = $2 AND id = $3`,
-		config.SelfTenantID(), sub, id).
+		  WHERE tenant_id = $1 AND id = $2`,
+		config.SelfTenantID(), id).
 		Scan(&p.ID, &p.Name, &p.Description, &p.Color, &p.IsSelected, &p.CreatedAt, &p.UpdatedAt)
 	return p, err
 }

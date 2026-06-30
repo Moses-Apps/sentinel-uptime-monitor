@@ -17,8 +17,9 @@ import (
 // up/down transition — but ONLY after an app admin has explicitly approved it.
 //
 // Authorization is two-tier:
-//   - CRUD is scoped to the profile OWNER (tenant + OIDC subject), exactly like
-//     notification designs, AND
+//   - CRUD is scoped to the shared tenant space (tenant only), exactly like
+//     notification designs — every authenticated tenant user and the
+//     tenant-acting agent see the same actions, AND
 //   - approve / unapprove additionally require the app-admin role (oidc-admin),
 //     enforced server-side from the validated token — not trusted from the UI.
 //
@@ -83,35 +84,35 @@ func adminOwner(w http.ResponseWriter, r *http.Request) (sub string, ok bool) {
 }
 
 // ownActionProfile returns the action's profile_id if the action belongs to a
-// profile the caller owns, else sql.ErrNoRows.
-func (h *ActionsHandler) ownActionProfile(r *http.Request, sub, actionID string) (string, error) {
+// profile in the shared tenant space, else sql.ErrNoRows.
+func (h *ActionsHandler) ownActionProfile(r *http.Request, actionID string) (string, error) {
 	var profileID string
 	err := h.db.QueryRowContext(r.Context(),
 		`SELECT a.profile_id
 		   FROM platform_actions a
 		   JOIN profiles p ON p.id = a.profile_id
-		  WHERE a.id = $3 AND p.tenant_id = $1 AND p.owner_user_id = $2`,
-		config.SelfTenantID(), sub, actionID).Scan(&profileID)
+		  WHERE a.id = $2 AND p.tenant_id = $1`,
+		config.SelfTenantID(), actionID).Scan(&profileID)
 	return profileID, err
 }
 
-// ownProfile authorizes the {id} in /profiles/{id}/actions.
-func (h *ActionsHandler) ownProfile(r *http.Request, sub, profileID string) (string, error) {
+// ownProfile resolves the {id} in /profiles/{id}/actions within the shared
+// tenant space.
+func (h *ActionsHandler) ownProfile(r *http.Request, profileID string) (string, error) {
 	var name string
 	err := h.db.QueryRowContext(r.Context(),
-		`SELECT name FROM profiles WHERE tenant_id = $1 AND owner_user_id = $2 AND id = $3`,
-		config.SelfTenantID(), sub, profileID).Scan(&name)
+		`SELECT name FROM profiles WHERE tenant_id = $1 AND id = $2`,
+		config.SelfTenantID(), profileID).Scan(&name)
 	return name, err
 }
 
 // List returns a profile's platform actions, newest first.
 func (h *ActionsHandler) List(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	profileID := r.PathValue("id")
-	if _, err := h.ownProfile(r, sub, profileID); err != nil {
+	if _, err := h.ownProfile(r, profileID); err != nil {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
@@ -182,12 +183,11 @@ func (in actionInput) validate() (name, actionType, trigger string, enabled bool
 // action cannot fire until an admin approves it. Any approval fields a client
 // tries to send are ignored.
 func (h *ActionsHandler) Create(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	profileID := r.PathValue("id")
-	if _, err := h.ownProfile(r, sub, profileID); err != nil {
+	if _, err := h.ownProfile(r, profileID); err != nil {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
@@ -217,14 +217,13 @@ func (h *ActionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 // Get returns one action owned (via its profile) by the caller.
 func (h *ActionsHandler) Get(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	row := h.db.QueryRowContext(r.Context(),
 		actionSelectCols+` JOIN profiles p ON p.id = a.profile_id
-		 WHERE p.tenant_id = $1 AND p.owner_user_id = $2 AND a.id = $3`,
-		config.SelfTenantID(), sub, r.PathValue("id"))
+		 WHERE p.tenant_id = $1 AND a.id = $2`,
+		config.SelfTenantID(), r.PathValue("id"))
 	a, err := scanAction(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found")
@@ -241,8 +240,7 @@ func (h *ActionsHandler) Get(w http.ResponseWriter, r *http.Request) {
 // RE-RESETS approval to false: a changed prompt or trigger must be re-approved
 // so an admin can never rubber-stamp one prompt and have a different one fire.
 func (h *ActionsHandler) Update(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	var in actionInput
@@ -256,15 +254,15 @@ func (h *ActionsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	row := h.db.QueryRowContext(r.Context(),
 		`UPDATE platform_actions a
-		    SET name = $4, action_type = $5, prompt_template = $6, trigger_on = $7,
-		        is_enabled = $8, rate_limit_per_hour = $9,
+		    SET name = $3, action_type = $4, prompt_template = $5, trigger_on = $6,
+		        is_enabled = $7, rate_limit_per_hour = $8,
 		        is_admin_approved = FALSE, approved_by = NULL, approved_at = NULL,
 		        updated_at = now()
 		   FROM profiles p
-		  WHERE a.profile_id = p.id AND a.id = $3
-		    AND p.tenant_id = $1 AND p.owner_user_id = $2
+		  WHERE a.profile_id = p.id AND a.id = $2
+		    AND p.tenant_id = $1
 		 RETURNING `+actionReturnColsPrefixed,
-		config.SelfTenantID(), sub, r.PathValue("id"),
+		config.SelfTenantID(), r.PathValue("id"),
 		name, actionType, in.PromptTemplate, trigger, enabled, rate)
 	a, err := scanAction(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -280,16 +278,15 @@ func (h *ActionsHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 // Delete removes an action owned (via its profile) by the caller.
 func (h *ActionsHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	res, err := h.db.ExecContext(r.Context(),
 		`DELETE FROM platform_actions a
 		  USING profiles p
-		  WHERE a.profile_id = p.id AND a.id = $3
-		    AND p.tenant_id = $1 AND p.owner_user_id = $2`,
-		config.SelfTenantID(), sub, r.PathValue("id"))
+		  WHERE a.profile_id = p.id AND a.id = $2
+		    AND p.tenant_id = $1`,
+		config.SelfTenantID(), r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "delete_failed")
 		return
@@ -311,12 +308,12 @@ func (h *ActionsHandler) Approve(w http.ResponseWriter, r *http.Request) {
 	}
 	row := h.db.QueryRowContext(r.Context(),
 		`UPDATE platform_actions a
-		    SET is_admin_approved = TRUE, approved_by = $4, approved_at = now(), updated_at = now()
+		    SET is_admin_approved = TRUE, approved_by = $3, approved_at = now(), updated_at = now()
 		   FROM profiles p
-		  WHERE a.profile_id = p.id AND a.id = $3
-		    AND p.tenant_id = $1 AND p.owner_user_id = $2
+		  WHERE a.profile_id = p.id AND a.id = $2
+		    AND p.tenant_id = $1
 		 RETURNING `+actionReturnColsPrefixed,
-		config.SelfTenantID(), sub, r.PathValue("id"), sub)
+		config.SelfTenantID(), r.PathValue("id"), sub)
 	a, err := scanAction(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found")
@@ -332,18 +329,17 @@ func (h *ActionsHandler) Approve(w http.ResponseWriter, r *http.Request) {
 // Unapprove revokes approval. Restricted to app admins. Once revoked the action
 // can no longer fire.
 func (h *ActionsHandler) Unapprove(w http.ResponseWriter, r *http.Request) {
-	sub, ok := adminOwner(w, r)
-	if !ok {
+	if _, ok := adminOwner(w, r); !ok {
 		return
 	}
 	row := h.db.QueryRowContext(r.Context(),
 		`UPDATE platform_actions a
 		    SET is_admin_approved = FALSE, approved_by = NULL, approved_at = NULL, updated_at = now()
 		   FROM profiles p
-		  WHERE a.profile_id = p.id AND a.id = $3
-		    AND p.tenant_id = $1 AND p.owner_user_id = $2
+		  WHERE a.profile_id = p.id AND a.id = $2
+		    AND p.tenant_id = $1
 		 RETURNING `+actionReturnColsPrefixed,
-		config.SelfTenantID(), sub, r.PathValue("id"))
+		config.SelfTenantID(), r.PathValue("id"))
 	a, err := scanAction(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found")
@@ -361,12 +357,11 @@ func (h *ActionsHandler) Unapprove(w http.ResponseWriter, r *http.Request) {
 // approved + enabled actions whose trigger matches fire; the dedupe ledger and
 // per-action rate limit are exercised exactly as in production.
 func (h *ActionsHandler) Simulate(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	profileID := r.PathValue("id")
-	if _, err := h.ownProfile(r, sub, profileID); err != nil {
+	if _, err := h.ownProfile(r, profileID); err != nil {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
@@ -424,12 +419,11 @@ type ActionInvocationRow struct {
 // Invocations returns the audit trail for one action, newest first. Scoped to
 // the action's owner so one user can't read another's invocation history.
 func (h *ActionsHandler) Invocations(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	actionID := r.PathValue("id")
-	if _, err := h.ownActionProfile(r, sub, actionID); err != nil {
+	if _, err := h.ownActionProfile(r, actionID); err != nil {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}

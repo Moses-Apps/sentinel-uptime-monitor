@@ -15,9 +15,9 @@ import (
 
 // EndpointsHandler serves the PUBLIC-endpoint CRUD (altitude 3) and the
 // append-only check series that Lane B's monitoring engine produces. Every
-// row is reached through its profile, so it inherits the profile's
-// tenant_id + owner_user_id scoping — a caller can only see or mutate
-// endpoints under a profile they own.
+// row is reached through its profile, so it inherits the profile's tenant_id
+// scoping — every authenticated user in the tenant (and the tenant-acting
+// agent) can see and mutate endpoints under any profile in the shared space.
 type EndpointsHandler struct {
 	db *sql.DB
 }
@@ -114,12 +114,11 @@ func scanEndpoint(s interface {
 
 // List returns the endpoints of a profile owned by the caller.
 func (h *EndpointsHandler) List(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	profileID := r.PathValue("id")
-	if !h.ownsProfile(r, sub, profileID) {
+	if !h.profileInTenant(r, profileID) {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
@@ -146,12 +145,11 @@ func (h *EndpointsHandler) List(w http.ResponseWriter, r *http.Request) {
 
 // Create inserts a new PUBLIC endpoint under a profile owned by the caller.
 func (h *EndpointsHandler) Create(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	profileID := r.PathValue("id")
-	if !h.ownsProfile(r, sub, profileID) {
+	if !h.profileInTenant(r, profileID) {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
@@ -184,11 +182,10 @@ func (h *EndpointsHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 // Get returns a single endpoint owned (via its profile) by the caller.
 func (h *EndpointsHandler) Get(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
-	e, err := h.fetchOwned(r, sub, r.PathValue("id"))
+	e, err := h.fetchOwned(r, r.PathValue("id"))
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
@@ -202,12 +199,11 @@ func (h *EndpointsHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 // Update mutates an endpoint owned (via its profile) by the caller.
 func (h *EndpointsHandler) Update(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	id := r.PathValue("id")
-	if _, err := h.fetchOwned(r, sub, id); errors.Is(err, sql.ErrNoRows) {
+	if _, err := h.fetchOwned(r, id); errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	} else if err != nil {
@@ -247,16 +243,15 @@ func (h *EndpointsHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 // Delete removes an endpoint (cascading to its checks + outages).
 func (h *EndpointsHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	res, err := h.db.ExecContext(r.Context(),
 		`DELETE FROM endpoints e
 		  USING profiles p
 		  WHERE e.profile_id = p.id
-		    AND p.tenant_id = $1 AND p.owner_user_id = $2 AND e.id = $3`,
-		config.SelfTenantID(), sub, r.PathValue("id"))
+		    AND p.tenant_id = $1 AND e.id = $2`,
+		config.SelfTenantID(), r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "delete_failed")
 		return
@@ -272,12 +267,11 @@ func (h *EndpointsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 // newest first. Optional query params: `since` (RFC3339 timestamp) bounds the
 // window; `limit` (default 200, max 1000) caps the row count for sparklines.
 func (h *EndpointsHandler) Checks(w http.ResponseWriter, r *http.Request) {
-	sub, ok := owner(w, r)
-	if !ok {
+	if !owner(w, r) {
 		return
 	}
 	id := r.PathValue("id")
-	if _, err := h.fetchOwned(r, sub, id); errors.Is(err, sql.ErrNoRows) {
+	if _, err := h.fetchOwned(r, id); errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	} else if err != nil {
@@ -336,23 +330,25 @@ func (h *EndpointsHandler) Checks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// ownsProfile reports whether the caller owns the given profile.
-func (h *EndpointsHandler) ownsProfile(r *http.Request, sub, profileID string) bool {
+// profileInTenant reports whether the given profile exists in the shared
+// tenant space.
+func (h *EndpointsHandler) profileInTenant(r *http.Request, profileID string) bool {
 	var exists bool
 	err := h.db.QueryRowContext(r.Context(),
-		`SELECT EXISTS(SELECT 1 FROM profiles WHERE id = $1 AND tenant_id = $2 AND owner_user_id = $3)`,
-		profileID, config.SelfTenantID(), sub).Scan(&exists)
+		`SELECT EXISTS(SELECT 1 FROM profiles WHERE id = $1 AND tenant_id = $2)`,
+		profileID, config.SelfTenantID()).Scan(&exists)
 	return err == nil && exists
 }
 
-// fetchOwned loads an endpoint only if the caller owns its profile.
-func (h *EndpointsHandler) fetchOwned(r *http.Request, sub, id string) (Endpoint, error) {
+// fetchOwned loads an endpoint that belongs to a profile in the shared tenant
+// space.
+func (h *EndpointsHandler) fetchOwned(r *http.Request, id string) (Endpoint, error) {
 	row := h.db.QueryRowContext(r.Context(),
 		`SELECT `+endpointCols+`
 		   FROM endpoints e
 		   JOIN profiles p ON p.id = e.profile_id
-		  WHERE e.id = $1 AND p.tenant_id = $2 AND p.owner_user_id = $3`,
-		id, config.SelfTenantID(), sub)
+		  WHERE e.id = $1 AND p.tenant_id = $2`,
+		id, config.SelfTenantID())
 	return scanEndpoint(row)
 }
 
