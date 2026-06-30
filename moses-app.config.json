@@ -115,7 +115,7 @@
       "schedule": "0 4 * * 1",
       "configPath": "renovate.json",
       "context": "OIDC relying-party app with React frontend, Go backend, and PostgreSQL. Update npm packages, Go modules, Docker images, and Helm chart dependencies."
-    ,"enabled":true},
+    ,"enabled":false},
     "logMonitor": {
       "lookbackMinutes": 15,
       "minErrorCount": 5,
