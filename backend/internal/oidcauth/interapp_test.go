@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -168,13 +169,18 @@ func TestInterAppTamperedSignatureFallsThrough(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mint: %v", err)
 	}
-	// Corrupt the last char of the signature segment.
-	tampered := tok[:len(tok)-1]
-	if tok[len(tok)-1] == 'A' {
-		tampered += "B"
-	} else {
-		tampered += "A"
+	// Corrupt the FIRST char of the signature segment. The last base64url
+	// char of a 32-byte HMAC only carries 2 significant bits (the rest is
+	// zero padding), so flipping it can decode to the same bytes and leave the
+	// signature valid — an intermittent false pass. Mutating a leading char
+	// guarantees the decoded HMAC bytes change.
+	lastDot := strings.LastIndexByte(tok, '.')
+	sigStart := lastDot + 1
+	flip := byte('A')
+	if tok[sigStart] == 'A' {
+		flip = 'B'
 	}
+	tampered := tok[:sigStart] + string(flip) + tok[sigStart+1:]
 	if _, err := callee.verifyInterAppToken(tampered); err == nil {
 		t.Fatal("verify: tampered signature should NOT be trusted")
 	}
