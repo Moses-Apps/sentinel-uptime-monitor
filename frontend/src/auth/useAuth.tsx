@@ -61,9 +61,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const meQuery = useMe();
   const infoQuery = usePublicInfo();
 
-  // `via` is the only piece of genuinely local lifecycle state: it records
-  // HOW the (server-owned) identity was obtained, for the demo narration.
+  // `via` records HOW the (server-owned) identity was obtained, for the
+  // demo narration; `probe` tracks the silent-SSO attempt's lifecycle so
+  // the derived phase can hold `loading` until it settles.
   const [via, setVia] = useState<AuthVia>('none');
+  const [probe, setProbe] = useState<'idle' | 'pending' | 'done'>('idle');
   // Guard so the silent-SSO probe runs at most once per anonymous result.
   const silentTried = useRef(false);
 
@@ -77,6 +79,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     setUnauthenticatedHandler(() => {
       silentTried.current = false;
+      setProbe('idle');
       void qc.invalidateQueries({ queryKey: queryKeys.me });
     });
     return () => setUnauthenticatedHandler(null);
@@ -94,20 +97,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     if (silentTried.current) return;
     silentTried.current = true;
+    setProbe('pending');
     void (async () => {
-      const silent = await attemptSilentSSO();
-      if (silent.authenticated) {
-        setVia('silent-sso');
-        await qc.invalidateQueries({ queryKey: queryKeys.me });
+      try {
+        const silent = await attemptSilentSSO();
+        if (silent.authenticated) {
+          setVia('silent-sso');
+          await qc.invalidateQueries({ queryKey: queryKeys.me });
+        }
+      } finally {
+        setProbe('done');
       }
     })();
   }, [meQuery.isPending, me?.authenticated, qc]);
 
+  // The anonymous phase is only surfaced once the silent probe has
+  // SETTLED — flashing the "Sign in" state while the probe silently
+  // re-authenticates made every refresh look like a logout.
   const phase: AuthPhase = meQuery.isPending
     ? 'loading'
     : me?.authenticated
       ? 'authenticated'
-      : 'anonymous';
+      : probe === 'done'
+        ? 'anonymous'
+        : 'loading';
 
   const note = me?.authenticated
     ? via === 'silent-sso'
@@ -126,6 +139,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       note,
       refresh: async () => {
         silentTried.current = false;
+        setProbe('idle');
         await qc.invalidateQueries({ queryKey: queryKeys.me });
       },
       signIn: () => startInteractiveLogin(),
