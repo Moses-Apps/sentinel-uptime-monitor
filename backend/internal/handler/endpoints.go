@@ -110,6 +110,11 @@ const endpointCols = `id, profile_id, name, kind, url, method,
 	interval_seconds, timeout_seconds, request_headers::text,
 	is_enabled, created_at, updated_at`
 
+const qualifiedEndpointCols = `e.id, e.profile_id, e.name, e.kind, e.url, e.method,
+	e.expected_status_codes::text, coalesce(e.expected_body_regex, ''),
+	e.interval_seconds, e.timeout_seconds, e.request_headers::text,
+	e.is_enabled, e.created_at, e.updated_at`
+
 // scanEndpoint scans the endpointCols projection into an Endpoint.
 func scanEndpoint(s interface {
 	Scan(dest ...any) error
@@ -322,15 +327,15 @@ func (h *EndpointsHandler) Checks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rows, err = h.db.QueryContext(r.Context(),
-			`SELECT id, endpoint_id, checked_at, status::text, status_code, latency_ms, coalesce(error, '')
-			   FROM checks WHERE endpoint_id = $1 AND checked_at >= $2
-			  ORDER BY checked_at DESC LIMIT $3`,
+			`SELECT c.id, c.endpoint_id, c.checked_at, c.status::text, c.status_code, c.latency_ms, coalesce(c.error, '')
+			   FROM checks c WHERE c.endpoint_id = $1 AND c.checked_at >= $2
+			  ORDER BY c.checked_at DESC LIMIT $3`,
 			id, since, limit)
 	} else {
 		rows, err = h.db.QueryContext(r.Context(),
-			`SELECT id, endpoint_id, checked_at, status::text, status_code, latency_ms, coalesce(error, '')
-			   FROM checks WHERE endpoint_id = $1
-			  ORDER BY checked_at DESC LIMIT $2`,
+			`SELECT c.id, c.endpoint_id, c.checked_at, c.status::text, c.status_code, c.latency_ms, coalesce(c.error, '')
+			   FROM checks c WHERE c.endpoint_id = $1
+			  ORDER BY c.checked_at DESC LIMIT $2`,
 			id, limit)
 	}
 	if err != nil {
@@ -390,9 +395,9 @@ func (h *EndpointsHandler) RunCheck(w http.ResponseWriter, r *http.Request) {
 	// valid, freshly recorded check — the manual trigger's contract is "a check
 	// ran and is now in the history", which holds regardless.
 	row := h.db.QueryRowContext(r.Context(),
-		`SELECT id, endpoint_id, checked_at, status::text, status_code, latency_ms, coalesce(error, '')
-		   FROM checks WHERE endpoint_id = $1
-		  ORDER BY checked_at DESC LIMIT 1`, id)
+		`SELECT c.id, c.endpoint_id, c.checked_at, c.status::text, c.status_code, c.latency_ms, coalesce(c.error, '')
+		   FROM checks c WHERE c.endpoint_id = $1
+		  ORDER BY c.checked_at DESC LIMIT 1`, id)
 	var c Check
 	if err := row.Scan(&c.ID, &c.EndpointID, &c.CheckedAt, &c.Status,
 		&c.StatusCode, &c.LatencyMS, &c.Error); err != nil {
@@ -418,7 +423,7 @@ func (h *EndpointsHandler) profileInTenant(r *http.Request, profileID string) bo
 // space.
 func (h *EndpointsHandler) fetchOwned(r *http.Request, id string) (Endpoint, error) {
 	row := h.db.QueryRowContext(r.Context(),
-		`SELECT `+endpointCols+`
+		`SELECT `+qualifiedEndpointCols+`
 		   FROM endpoints e
 		   JOIN profiles p ON p.id = e.profile_id
 		  WHERE e.id = $1 AND p.tenant_id = $2`,

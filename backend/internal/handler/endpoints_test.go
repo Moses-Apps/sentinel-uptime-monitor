@@ -1,8 +1,19 @@
 package handler
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/moses-platform/fullstack-oidc/internal/oidcauth"
 )
 
 func intPtr(n int) *int    { return &n }
@@ -97,5 +108,170 @@ func TestPGIntArrayRoundTrip(t *testing.T) {
 		if !reflect.DeepEqual(got, in) {
 			t.Errorf("round-trip %v -> %q -> %v", in, lit, got)
 		}
+	}
+}
+
+const ownedEndpointQuery = `SELECT e.id, e.profile_id, e.name, e.kind, e.url, e.method,
+	e.expected_status_codes::text, coalesce(e.expected_body_regex, ''),
+	e.interval_seconds, e.timeout_seconds, e.request_headers::text,
+	e.is_enabled, e.created_at, e.updated_at
+		   FROM endpoints e
+		   JOIN profiles p ON p.id = e.profile_id
+		  WHERE e.id = $1 AND p.tenant_id = $2`
+
+func authenticatedEndpointRequest(t *testing.T, method, target, endpointID string) *http.Request {
+	t.Helper()
+	r := httptest.NewRequest(method, target, nil)
+	r.SetPathValue("id", endpointID)
+	return r.WithContext(oidcauth.ContextWithIdentity(r.Context(), oidcauth.Identity{
+		Authenticated: true,
+		Subject:       "user-1",
+	}))
+}
+
+type queryResult struct {
+	query   string
+	args    []driver.Value
+	columns []string
+	rows    [][]driver.Value
+}
+
+type queryScript struct {
+	t       *testing.T
+	results []queryResult
+}
+
+func (s *queryScript) pop(query string, args []driver.NamedValue) (driver.Rows, error) {
+	s.t.Helper()
+	if len(s.results) == 0 {
+		return nil, errors.New("unexpected query: " + query)
+	}
+	want := s.results[0]
+	s.results = s.results[1:]
+	if strings.Join(strings.Fields(query), " ") != strings.Join(strings.Fields(want.query), " ") {
+		s.t.Errorf("query mismatch:\n got: %s\nwant: %s", query, want.query)
+		return nil, errors.New("query mismatch")
+	}
+	gotArgs := make([]driver.Value, len(args))
+	for i := range args {
+		gotArgs[i] = args[i].Value
+	}
+	if !reflect.DeepEqual(gotArgs, want.args) {
+		s.t.Errorf("query args = %#v, want %#v", gotArgs, want.args)
+		return nil, errors.New("argument mismatch")
+	}
+	return &scriptRows{columns: want.columns, rows: want.rows}, nil
+}
+
+type scriptConnector struct{ script *queryScript }
+
+func (c scriptConnector) Connect(context.Context) (driver.Conn, error) {
+	return scriptConn{c.script}, nil
+}
+func (c scriptConnector) Driver() driver.Driver { return scriptDriver{} }
+
+type scriptDriver struct{}
+
+func (scriptDriver) Open(string) (driver.Conn, error) { return nil, errors.New("use connector") }
+
+type scriptConn struct{ script *queryScript }
+
+func (scriptConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("prepare unsupported") }
+func (scriptConn) Close() error                        { return nil }
+func (scriptConn) Begin() (driver.Tx, error)           { return nil, errors.New("transactions unsupported") }
+func (c scriptConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	return c.script.pop(query, args)
+}
+
+type scriptRows struct {
+	columns []string
+	rows    [][]driver.Value
+	index   int
+}
+
+func (r *scriptRows) Columns() []string { return r.columns }
+func (r *scriptRows) Close() error      { return nil }
+func (r *scriptRows) Next(dest []driver.Value) error {
+	if r.index >= len(r.rows) {
+		return io.EOF
+	}
+	copy(dest, r.rows[r.index])
+	r.index++
+	return nil
+}
+
+func newScriptDB(t *testing.T, results ...queryResult) (*sql.DB, *queryScript) {
+	t.Helper()
+	script := &queryScript{t: t, results: results}
+	return sql.OpenDB(scriptConnector{script}), script
+}
+
+func ownedEndpointResult(endpointID, tenantID string, now time.Time) queryResult {
+	columns := []string{"id", "profile_id", "name", "kind", "url", "method",
+		"expected_status_codes", "expected_body_regex", "interval_seconds", "timeout_seconds",
+		"request_headers", "is_enabled", "created_at", "updated_at"}
+	return queryResult{query: ownedEndpointQuery, args: []driver.Value{endpointID, tenantID}, columns: columns,
+		rows: [][]driver.Value{{endpointID, "profile-1", "API", "public", "https://example.com", "GET",
+			"{200}", "", int64(60), int64(10), `{}`, true, now, now}}}
+}
+
+func TestChecksRetrievesHistoryAfterQualifiedOwnershipQuery(t *testing.T) {
+	t.Setenv("MOSES_TENANT_ID", "tenant-1")
+	now := time.Date(2026, 7, 2, 20, 0, 0, 0, time.UTC)
+	db, script := newScriptDB(t,
+		ownedEndpointResult("endpoint-1", "tenant-1", now),
+		queryResult{query: `SELECT c.id, c.endpoint_id, c.checked_at, c.status::text, c.status_code, c.latency_ms, coalesce(c.error, '')
+			   FROM checks c WHERE c.endpoint_id = $1
+			  ORDER BY c.checked_at DESC LIMIT $2`, args: []driver.Value{"endpoint-1", int64(25)},
+			columns: []string{"id", "endpoint_id", "checked_at", "status", "status_code", "latency_ms", "error"},
+			rows:    [][]driver.Value{{"check-1", "endpoint-1", now, "up", int64(200), int64(12), ""}}},
+	)
+	defer db.Close()
+
+	rec := httptest.NewRecorder()
+	NewEndpointsHandler(db, nil).Checks(rec, authenticatedEndpointRequest(t, http.MethodGet,
+		"/api/v1/endpoints/endpoint-1/checks?limit=25", "endpoint-1"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
+	}
+	if len(script.results) != 0 {
+		t.Fatalf("%d expected queries were not executed", len(script.results))
+	}
+}
+
+type stubCheckRunner struct {
+	calledWith string
+}
+
+func (s *stubCheckRunner) CheckNow(_ context.Context, endpointID string) (CheckResult, error) {
+	s.calledWith = endpointID
+	return CheckResult{Status: "up", StatusCode: 200, LatencyMS: 8}, nil
+}
+
+func TestRunCheckCreatesAndReturnsManualCheckAfterQualifiedOwnershipQuery(t *testing.T) {
+	t.Setenv("MOSES_TENANT_ID", "tenant-1")
+	now := time.Date(2026, 7, 2, 20, 0, 0, 0, time.UTC)
+	db, script := newScriptDB(t,
+		ownedEndpointResult("endpoint-1", "tenant-1", now),
+		queryResult{query: `SELECT c.id, c.endpoint_id, c.checked_at, c.status::text, c.status_code, c.latency_ms, coalesce(c.error, '')
+		   FROM checks c WHERE c.endpoint_id = $1
+		  ORDER BY c.checked_at DESC LIMIT 1`, args: []driver.Value{"endpoint-1"},
+			columns: []string{"id", "endpoint_id", "checked_at", "status", "status_code", "latency_ms", "error"},
+			rows:    [][]driver.Value{{"check-2", "endpoint-1", now, "up", int64(200), int64(8), ""}}},
+	)
+	defer db.Close()
+
+	runner := &stubCheckRunner{}
+	rec := httptest.NewRecorder()
+	NewEndpointsHandler(db, runner).RunCheck(rec, authenticatedEndpointRequest(t, http.MethodPost,
+		"/api/v1/endpoints/endpoint-1/check", "endpoint-1"))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201; body = %s", rec.Code, rec.Body.String())
+	}
+	if runner.calledWith != "endpoint-1" {
+		t.Errorf("CheckNow endpoint = %q, want endpoint-1", runner.calledWith)
+	}
+	if len(script.results) != 0 {
+		t.Fatalf("%d expected queries were not executed", len(script.results))
 	}
 }
