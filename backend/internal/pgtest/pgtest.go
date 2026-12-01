@@ -2,8 +2,10 @@
 //
 // Selection (first match wins):
 //
-//  1. TEST_DATABASE_URL: use that server (a throwaway database; every test
-//     resets the schema it uses). Nothing is started or removed.
+//  1. TEST_DATABASE_URL: use that server, but ONLY if the database name marks it
+//     as a test database (ends in _test, or starts with test_ / sentinel_test);
+//     anything else makes the tests fail with the rule. Each test works in its
+//     own uniquely named schema, dropped afterwards; nothing else is touched.
 //  2. A throwaway `docker run` of the image the chart uses (postgres:17-alpine,
 //     helm/templates/postgresql.yaml default), published on a random loopback
 //     port, named sentinel-pgtest-<pid>-<n> and removed afterwards (--rm plus an
@@ -17,11 +19,14 @@ package pgtest
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +41,7 @@ var (
 	dsn       string
 	startErr  error
 	container string
+	refused   error // TEST_DATABASE_URL does not name a test database
 )
 
 // Main runs the package's tests and removes the container afterwards.
@@ -49,6 +55,10 @@ func Main(m *testing.M) int {
 
 func start() {
 	if v := os.Getenv("TEST_DATABASE_URL"); v != "" {
+		if err := checkTestDatabase(v); err != nil {
+			refused = err
+			return
+		}
 		dsn = v
 		return
 	}
@@ -104,23 +114,38 @@ func start() {
 	startErr = fmt.Errorf("postgres in %s did not become ready", name)
 }
 
-// DB returns a connection to a freshly reset database with every real
-// migration applied (the app's own database.Migrate), or skips the test.
+// DB returns a connection to a private, uniquely named schema of the test
+// database with every real migration applied (the app's own database.Migrate),
+// or skips the test. The schema is dropped when the test ends; nothing else in
+// the database is touched.
 func DB(t *testing.T) *sql.DB {
 	t.Helper()
 	once.Do(start)
+	if refused != nil {
+		t.Fatalf("refusing to run: %v", refused)
+	}
 	if startErr != nil {
 		t.Skipf("real-database tests skipped: %v", startErr)
 	}
-	db, err := sql.Open("pgx", dsn)
+	schema := newSchemaName()
+	admin, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(`CREATE SCHEMA ` + schema); err != nil {
+		admin.Close()
+		t.Fatalf("create schema: %v", err)
+	}
+	db, err := sql.Open("pgx", withSearchPath(dsn, schema))
 	if err != nil {
 		t.Fatal(err)
 	}
 	db.SetMaxOpenConns(16)
-	t.Cleanup(func() { db.Close() })
-	if _, err := db.Exec(`DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
-		t.Fatalf("reset schema: %v", err)
-	}
+	t.Cleanup(func() {
+		db.Close()
+		_, _ = admin.Exec(`DROP SCHEMA IF EXISTS ` + schema + ` CASCADE`)
+		admin.Close()
+	})
 	if err := database.Migrate(db); err != nil {
 		t.Fatalf("apply the real migrations: %v", err)
 	}
@@ -138,4 +163,40 @@ func Seed(t *testing.T, db *sql.DB, tenant, name string) (profileID, endpointID 
 		t.Fatal(err)
 	}
 	return profileID, endpointID
+}
+
+// checkTestDatabase refuses a TEST_DATABASE_URL whose database name does not
+// clearly mark a test database: the name must end in "_test" or start with
+// "test_" or "sentinel_test". The harness creates and drops its own uniquely
+// named schemas, but a mistyped URL must still never reach a real database.
+func checkTestDatabase(raw string) error {
+	rule := "TEST_DATABASE_URL must be a postgres:// URL whose database name ends in \"_test\" or starts with \"test_\" or \"sentinel_test\" (the harness only runs against databases marked as test databases)"
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+		return errors.New(rule + "; the value is not a postgres:// URL")
+	}
+	name := strings.TrimPrefix(u.Path, "/")
+	if strings.HasSuffix(name, "_test") || strings.HasPrefix(name, "test_") || strings.HasPrefix(name, "sentinel_test") {
+		return nil
+	}
+	return fmt.Errorf("%s; database %q is not marked as a test database", rule, name)
+}
+
+var schemaSeq atomic.Int64
+
+// newSchemaName returns a schema name unique to this process and call.
+func newSchemaName() string {
+	return fmt.Sprintf("sentinel_t_%d_%d", os.Getpid(), schemaSeq.Add(1))
+}
+
+// withSearchPath returns dsn with search_path pinned to schema.
+func withSearchPath(dsn, schema string) string {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return dsn
+	}
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	return u.String()
 }

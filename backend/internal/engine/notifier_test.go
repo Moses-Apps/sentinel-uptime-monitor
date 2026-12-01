@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -153,42 +154,153 @@ func TestNotifier_FailureIsRecordedOnceAndNotRetried(t *testing.T) {
 	}
 }
 
-func TestNotifier_FlapGuardPausesAnEndpointThatNotifiesTooOften(t *testing.T) {
-	f := newFake()
-	p := &problems{}
-	clock := time.Unix(10_000, 0)
-	var mu sync.Mutex
-	now := func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
-	n := startNotifier(t, notifierConfig{Dispatcher: f, Describe: describeOK, OnProblem: p.add, Queue: 64, Workers: 1, Timeout: time.Minute, FlapMax: 4, FlapWindow: time.Hour, Now: now})
-	for i := 0; i < 4; i++ {
-		kind := notify.Down
-		if i%2 == 1 {
-			kind = notify.Up
+type flapRig struct {
+	t     *testing.T
+	f     *fakeDispatcher
+	p     *problems
+	n     *Notifier
+	mu    sync.Mutex
+	clock time.Time
+}
+
+func newFlapRig(t *testing.T, max int) *flapRig {
+	r := &flapRig{t: t, f: newFake(), p: &problems{}, clock: time.Unix(10_000, 0)}
+	now := func() time.Time { r.mu.Lock(); defer r.mu.Unlock(); return r.clock }
+	r.n = startNotifier(t, notifierConfig{Dispatcher: r.f, Describe: describeOK, OnProblem: r.p.add, Queue: 256, Workers: 1, Timeout: time.Minute, FlapMax: max, FlapWindow: time.Hour, Now: now})
+	return r
+}
+
+func (r *flapRig) advance(d time.Duration) { r.mu.Lock(); r.clock = r.clock.Add(d); r.mu.Unlock() }
+
+func (r *flapRig) send(endpoint, outage string, k notify.Kind) {
+	r.n.Enqueue(transitionEvent{EndpointID: endpoint, OutageID: outage, Kind: k, CheckedAt: time.Unix(1, 0)})
+}
+
+// flush waits until everything enqueued so far was dispatched (one worker, FIFO).
+func (r *flapRig) flush() {
+	r.send("sync", "sync-"+time.Now().String(), notify.Down)
+	for {
+		select {
+		case <-r.f.done:
+			r.f.mu.Lock()
+			last := r.f.got[len(r.f.got)-1]
+			r.f.mu.Unlock()
+			if last.EndpointName == "API sync" {
+				return
+			}
+		case <-time.After(5 * time.Second):
+			r.t.Fatal("dispatcher stalled")
 		}
-		e := ev("flappy", kind)
-		e.OutageID = "o-" + string(rune('a'+i))
-		n.Enqueue(e)
 	}
-	f.wait(t, 4)
-	n.Enqueue(ev("flappy", notify.Down)) // 5th inside the window: suppressed, with ONE notice
-	n.Enqueue(ev("flappy", notify.Down)) // still suppressed, no second notice
-	n.Enqueue(ev("flappy", notify.Up))   // the recovery is ALWAYS delivered, even while paused
-	n.Enqueue(ev("steady", notify.Down)) // other endpoints are unaffected
-	f.wait(t, 2)
-	if len(f.got) != 6 || f.got[4].Kind != notify.Up || f.got[4].EndpointName != "API flappy" || f.got[5].EndpointName != "API steady" {
-		t.Fatalf("got %d transitions: %+v", len(f.got), f.got)
+}
+
+func (r *flapRig) delivered(endpoint string) []notify.Transition {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	var out []notify.Transition
+	for _, g := range r.f.got {
+		if g.EndpointName == "API "+endpoint {
+			out = append(out, g)
+		}
 	}
-	p.mu.Lock()
-	notices := len(p.l)
-	p.mu.Unlock()
-	if notices != 1 || !strings.Contains(p.l[0], "flapping") {
-		t.Fatalf("notices = %v, want exactly one flapping notice", p.l)
+	return out
+}
+
+// A target that flaps every probe cycle for an hour stays within the cap (a
+// delivered outage reserves its recovery) plus at most ONE summary, raises the
+// pause notice once per window, and never sends a recovery whose outage
+// message was not delivered.
+func TestNotifier_SteadyFlappingStaysWithinTheCapPlusOneSummary(t *testing.T) {
+	r := newFlapRig(t, 6)
+	start := r.clock
+	for i := 0; r.clock.Sub(start) < 59*time.Minute; i++ {
+		id := fmt.Sprintf("o-%d", i)
+		r.send("flappy", id, notify.Down)
+		r.advance(15 * time.Second)
+		r.send("flappy", id, notify.Up)
+		r.advance(15 * time.Second)
+		r.n.Tick()
 	}
-	mu.Lock()
-	clock = clock.Add(2 * time.Hour)
-	mu.Unlock()
-	n.Enqueue(ev("flappy", notify.Down))
-	f.wait(t, 1)
+	r.flush()
+	got := r.delivered("flappy")
+	if len(got) > 6 {
+		t.Fatalf("%d notifications inside the window, cap is 6 (no summary is due before the window ends)", len(got))
+	}
+	downs := map[string]bool{}
+	for _, g := range got {
+		if g.Kind == notify.Down {
+			downs[g.OutageID] = true
+		} else if !downs[g.OutageID] {
+			t.Fatalf("recovery %s sent without its outage message", g.OutageID)
+		}
+	}
+	r.p.mu.Lock()
+	notices := len(r.p.l)
+	r.p.mu.Unlock()
+	if notices != 1 || !strings.Contains(r.p.l[0], "paused") {
+		t.Fatalf("pause notices = %v, want exactly one per window", r.p.l)
+	}
+	// The pause window ends: exactly one summary, stating the CURRENT state (up).
+	r.advance(2 * time.Minute)
+	r.n.Tick()
+	r.n.Tick()
+	r.flush()
+	after := r.delivered("flappy")
+	if len(after) != len(got)+1 || after[len(after)-1].Kind != notify.Up {
+		t.Fatalf("summary: %d -> %d deliveries, last %+v; want exactly one 'up' summary", len(got), len(after), after[len(after)-1])
+	}
+}
+
+// A real outage that starts inside a pause must still end with people knowing
+// the current state: one summary (down) when the window ends, then its recovery.
+func TestNotifier_LongOutageStartedInsideAPauseIsSummarisedAndItsRecoveryDelivered(t *testing.T) {
+	r := newFlapRig(t, 6)
+	for i := 0; i < 3; i++ { // 3 outages x (down + reserved up) fill the cap
+		id := fmt.Sprintf("o-%d", i)
+		r.send("svc", id, notify.Down)
+		r.advance(10 * time.Second)
+		r.send("svc", id, notify.Up)
+		r.advance(10 * time.Second)
+	}
+	r.advance(10 * time.Minute)
+	r.send("svc", "long", notify.Down) // inside the pause: suppressed
+	r.n.Tick()
+	r.flush()
+	if got := r.delivered("svc"); len(got) != 6 {
+		t.Fatalf("%d deliveries before the window ends, want 6", len(got))
+	}
+	r.advance(55 * time.Minute) // the window of the first outages ends; the outage is still open
+	r.n.Tick()
+	r.n.Tick()
+	r.flush()
+	got := r.delivered("svc")
+	if len(got) != 7 || got[6].Kind != notify.Down || got[6].OutageID != "long" {
+		t.Fatalf("want ONE summary stating the open outage, got %+v", got[len(got)-1])
+	}
+	r.advance(5 * time.Minute)
+	r.send("svc", "long", notify.Up) // recovery of the summarised outage is delivered
+	r.flush()
+	got = r.delivered("svc")
+	if len(got) != 8 || got[7].Kind != notify.Up || got[7].OutageID != "long" {
+		t.Fatalf("recovery after the summary: %+v", got)
+	}
+	r.p.mu.Lock()
+	notices := len(r.p.l)
+	r.p.mu.Unlock()
+	if notices != 1 {
+		t.Fatalf("pause notices = %v, want exactly one", r.p.l)
+	}
+}
+
+func TestNotifier_OtherEndpointsAreNotAffectedByAPause(t *testing.T) {
+	r := newFlapRig(t, 2)
+	r.send("a", "1", notify.Down)
+	r.send("a", "2", notify.Down) // suppressed: the first outage reserved both slots
+	r.send("b", "1", notify.Down)
+	r.flush()
+	if len(r.delivered("a")) != 1 || len(r.delivered("b")) != 1 {
+		t.Fatalf("a=%d b=%d", len(r.delivered("a")), len(r.delivered("b")))
+	}
 }
 
 // ---- persist emits transitions (fake SQL with the outage semantics) ---

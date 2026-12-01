@@ -62,9 +62,17 @@ type Notifier struct {
 	cfg notifierConfig
 	q   chan transitionEvent
 
-	mu    sync.Mutex
-	times map[string][]time.Time // endpoint -> accepted notification times
-	noted map[string]bool        // endpoint -> flapping notice already raised
+	mu sync.Mutex
+	ep map[string]*flapState
+}
+
+// flapState is the per-endpoint pause bookkeeping.
+type flapState struct {
+	stamps     []time.Time     // message slots in use (a delivered outage reserves two)
+	delivered  map[string]bool // outage ids whose DOWN message was delivered (their UP is owed)
+	last       transitionEvent // the latest state seen, delivered or not
+	summaryDue bool            // something was withheld: say the current state once the window frees up
+	noted      bool            // the pause notice was raised for this window
 }
 
 func newNotifier(cfg notifierConfig) *Notifier {
@@ -85,11 +93,24 @@ func newNotifier(cfg notifierConfig) *Notifier {
 			log.Printf("engine: notification for endpoint %s: %s", ev.EndpointID, reason)
 		}
 	}
-	return &Notifier{cfg: cfg, q: make(chan transitionEvent, cfg.Queue), times: map[string][]time.Time{}, noted: map[string]bool{}}
+	return &Notifier{cfg: cfg, q: make(chan transitionEvent, cfg.Queue), ep: map[string]*flapState{}}
 }
 
-// Start launches the workers; they stop when ctx is cancelled.
+// Start launches the workers (and the ticker that releases pause summaries);
+// they stop when ctx is cancelled.
 func (n *Notifier) Start(ctx context.Context) {
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				n.Tick()
+			}
+		}
+	}()
 	for i := 0; i < n.cfg.Workers; i++ {
 		go func() {
 			for {
@@ -119,44 +140,108 @@ func (n *Notifier) Enqueue(ev transitionEvent) bool {
 	}
 }
 
-// flapping applies the per-endpoint cap. The first suppressed event raises one
-// notice; further ones are silent until the window frees up.
+// flapping applies the per-endpoint cap and reports whether ev is withheld.
+//
+// FlapMax counts MESSAGES per FlapWindow. A DOWN is delivered only if it fits
+// together with the UP it will owe (two slots); its UP is then always
+// delivered. An UP whose DOWN was not delivered is never sent (it would be a
+// recovery nobody was told about); a withheld event marks the endpoint so ONE
+// summary of the current state follows when the window frees up (Tick), and
+// the pause notice is raised once per window.
 func (n *Notifier) flapping(ev transitionEvent) bool {
 	if n.cfg.FlapMax <= 0 {
 		return false
 	}
-	// A recovery is always delivered, even while the endpoint is paused: the
-	// last message people see must not be a stale "down". It counts toward the
-	// cap but is never suppressed, and it ends the paused notice state.
 	now := n.cfg.Now()
+	n.mu.Lock()
+	st := n.state(ev.EndpointID)
+	n.prune(st, now)
+	st.last = ev
 	if ev.Kind == notify.Up {
-		n.mu.Lock()
-		n.times[ev.EndpointID] = append(n.times[ev.EndpointID], now)
-		delete(n.noted, ev.EndpointID)
+		if st.delivered[ev.OutageID] {
+			delete(st.delivered, ev.OutageID)
+			n.mu.Unlock()
+			return false
+		}
+		st.summaryDue = true // an unannounced recovery: the summary will state the current state
+		n.mu.Unlock()
+		return true
+	}
+	if len(st.stamps)+2 <= n.cfg.FlapMax {
+		st.stamps = append(st.stamps, now, now)
+		st.delivered[ev.OutageID] = true
+		st.noted = false
 		n.mu.Unlock()
 		return false
 	}
-	n.mu.Lock()
-	kept := n.times[ev.EndpointID][:0:0]
-	for _, t := range n.times[ev.EndpointID] {
+	st.summaryDue = true
+	raise := !st.noted
+	st.noted = true
+	n.mu.Unlock()
+	if raise {
+		n.cfg.OnProblem(context.Background(), ev, fmt.Sprintf("paused: flapping (more than %d notifications within %s); further notifications for this endpoint are withheld and one summary of its current state follows when the pause ends", n.cfg.FlapMax, n.cfg.FlapWindow))
+	}
+	return true
+}
+
+func (n *Notifier) state(id string) *flapState {
+	st := n.ep[id]
+	if st == nil {
+		st = &flapState{delivered: map[string]bool{}}
+		n.ep[id] = st
+	}
+	return st
+}
+
+func (n *Notifier) prune(st *flapState, now time.Time) {
+	kept := st.stamps[:0:0]
+	for _, t := range st.stamps {
 		if now.Sub(t) < n.cfg.FlapWindow {
 			kept = append(kept, t)
 		}
 	}
-	if len(kept) >= n.cfg.FlapMax {
-		n.times[ev.EndpointID] = kept
-		raise := !n.noted[ev.EndpointID]
-		n.noted[ev.EndpointID] = true
-		n.mu.Unlock()
-		if raise {
-			n.cfg.OnProblem(context.Background(), ev, fmt.Sprintf("paused: flapping (more than %d notifications within %s); further notifications for this endpoint are skipped until it settles", n.cfg.FlapMax, n.cfg.FlapWindow))
-		}
-		return true
+	st.stamps = kept
+}
+
+// Tick releases the summary owed after a pause: once the window has freed
+// enough slots, ONE event stating the endpoint's current state is delivered
+// (an open outage is announced as DOWN and its recovery will follow; a
+// recovered endpoint as UP), so nobody keeps believing a recovered target is
+// still down or an outage that began during the pause stays unknown.
+func (n *Notifier) Tick() {
+	if n.cfg.FlapMax <= 0 {
+		return
 	}
-	n.times[ev.EndpointID] = append(kept, now)
-	delete(n.noted, ev.EndpointID)
+	now := n.cfg.Now()
+	var send []transitionEvent
+	n.mu.Lock()
+	for _, st := range n.ep {
+		if !st.summaryDue {
+			continue
+		}
+		n.prune(st, now)
+		if len(st.stamps)+2 > n.cfg.FlapMax {
+			continue // still paused
+		}
+		ev := st.last
+		if ev.Kind == notify.Down {
+			st.stamps = append(st.stamps, now, now)
+			st.delivered[ev.OutageID] = true
+		} else {
+			st.stamps = append(st.stamps, now)
+		}
+		st.summaryDue = false
+		st.noted = false
+		send = append(send, ev)
+	}
 	n.mu.Unlock()
-	return false
+	for _, ev := range send {
+		select {
+		case n.q <- ev:
+		default:
+			n.cfg.OnProblem(context.Background(), ev, "dropped: notification queue full")
+		}
+	}
 }
 
 func (n *Notifier) deliver(parent context.Context, ev transitionEvent) {
@@ -182,9 +267,9 @@ func (n *Notifier) deliver(parent context.Context, ev transitionEvent) {
 }
 
 // NewNotifier builds the production notifier over the database and dispatcher.
-// SENTINEL_NOTIFY_MAX_PER_HOUR (default 6) caps notifications per endpoint.
+// SENTINEL_NOTIFY_MAX_PER_HOUR (default 10) caps notification MESSAGES per endpoint per hour.
 func NewNotifier(db *sql.DB, d notify.Dispatcher) *Notifier {
-	max := 6
+	max := 10
 	if v, err := strconv.Atoi(os.Getenv("SENTINEL_NOTIFY_MAX_PER_HOUR")); err == nil && v > 0 {
 		max = v
 	}

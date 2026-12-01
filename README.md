@@ -302,9 +302,12 @@ blocking; a failed delivery is recorded (`notification_deliveries.status =
 failed`, sanitised detail) and raised as an in-app notice **"Notification not
 delivered"**. There is **no retry**: the delivery ledger makes a re-delivery of
 the same outage transition a no-op, so a failed webhook is shown, not repeated.
-A flapping endpoint is capped at `SENTINEL_NOTIFY_MAX_PER_HOUR` (default 6)
-notifications per hour; the first skipped one raises one "paused: flapping"
-notice. A recovery ("back up") is never skipped. Webhook bodies, mail payloads
+A flapping endpoint is capped at `SENTINEL_NOTIFY_MAX_PER_HOUR` (default 10)
+messages per hour: an outage message is sent only if it fits together with the
+recovery it owes, and that recovery is always sent; a recovery whose outage
+message was withheld is not sent. When messages were withheld, one "paused:
+flapping" notice is raised per window and ONE summary stating the current state
+(still down, or back up) is sent when the pause window ends. Webhook bodies, mail payloads
 and action prompts carry the monitor URL without query string, fragment or
 userinfo. `simulate` is limited to 6 calls per minute per person (429). `POST .../notifications/simulate` still drives the same path with a
 synthetic transition (pass a fixed `outage_id` twice to observe the dedupe).
@@ -572,8 +575,11 @@ Deployment is driven by `moses-app.config.json` (hybrid app: `frontend` +
 triggers build → Helm deploy → `/health` check.
 
 ```bash
-# Backend (database tests use a real PostgreSQL: TEST_DATABASE_URL, else a throwaway
-# `postgres:17-alpine` container via docker, else they skip)
+# Backend. Database tests use a real PostgreSQL, each test in its own uniquely named
+# schema (dropped afterwards): TEST_DATABASE_URL if set, else a throwaway
+# `postgres:17-alpine` container via docker, else they skip. TEST_DATABASE_URL is
+# REFUSED (the tests fail with the rule) unless the database name ends in `_test`
+# or starts with `test_` / `sentinel_test`, so a mistyped URL cannot touch a real database.
 cd backend && go vet ./... && go test ./...
 
 # Frontend
