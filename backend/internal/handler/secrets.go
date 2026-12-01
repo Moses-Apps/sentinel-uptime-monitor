@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 )
 
 // Request headers and webhook targets are SECRETS (API keys, bearer tokens,
@@ -99,28 +101,65 @@ func maskTarget(raw json.RawMessage) json.RawMessage {
 	return out
 }
 
-// mergeTarget restores stored secrets wherever the client sent the mask back.
-func mergeTarget(in, stored []byte) []byte {
+// mergeTarget restores stored secrets wherever the client sent the mask back,
+// except that secrets are bound to their destination: when the webhook/provider
+// URL moves to another scheme, host or port, masked headers are dropped. The
+// second result reports whether stored secrets were cleared.
+func mergeTarget(in, stored []byte) ([]byte, bool) {
 	var m, s map[string]any
 	if json.Unmarshal(in, &m) != nil || m == nil {
-		return in
+		return in, false
 	}
 	_ = json.Unmarshal(stored, &s)
+	moved := false
 	for _, k := range targetURLKeys {
 		got, _ := m[k].(string)
 		old, _ := s[k].(string)
 		if got != "" && old != "" && (got == maskURL(old) || got == secretMask) {
 			m[k] = old
+			got = old
+		}
+		if got != "" && !ssrf.SameOrigin(got, old) {
+			moved = true
 		}
 	}
+	cleared := false
 	if h := toStringMap(m["headers"]); h != nil {
-		m["headers"] = mergeHeaders(h, toStringMap(s["headers"]))
+		storedH := toStringMap(s["headers"])
+		if moved {
+			merged, c := retargetHeaders("", "x:", h, storedH)
+			m["headers"], cleared = merged, c
+		} else {
+			m["headers"] = mergeHeaders(h, storedH)
+		}
 	}
 	out, err := json.Marshal(m)
 	if err != nil {
-		return in
+		return in, false
 	}
-	return out
+	return out, cleared
+}
+
+// clearedNotice is shown to the caller when stored secrets were dropped.
+const clearedNotice = "The address now points to a different host, so the stored request headers and credentials were cleared. Enter them again if this needs them."
+
+// retargetHeaders applies a submitted header map over the stored one, binding
+// secrets to their destination: when the URL's scheme, host or port changes,
+// the masked placeholder never means "keep" (stored values are dropped unless
+// the caller supplies them again in the same request). It reports whether any
+// stored secret was cleared.
+func retargetHeaders(oldURL, newURL string, in, stored map[string]string) (map[string]string, bool) {
+	if ssrf.SameOrigin(oldURL, newURL) {
+		return mergeHeaders(in, stored), false
+	}
+	out := mergeHeaders(in, nil)
+	cleared := false
+	for k := range stored {
+		if _, ok := lookupFold(out, k); !ok {
+			cleared = true
+		}
+	}
+	return out, cleared
 }
 
 var headerName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$")

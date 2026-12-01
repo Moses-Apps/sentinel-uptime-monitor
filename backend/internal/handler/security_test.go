@@ -167,7 +167,7 @@ func TestNotificationDesignJSON_MasksWebhookURLAndHeaders(t *testing.T) {
 func TestMergeTarget_MaskedURLAndHeaderKeepStoredValues(t *testing.T) {
 	stored := []byte(`{"url":"https://hooks.slack.test/services/T000/B000/SECRETTOKEN","headers":{"X-Token":"hdr-secret"}}`)
 	in := []byte(maskedFor(stored))
-	got := mergeTarget(in, stored)
+	got, _ := mergeTarget(in, stored)
 	var m map[string]any
 	_ = json.Unmarshal(got, &m)
 	if m["url"] != "https://hooks.slack.test/services/T000/B000/SECRETTOKEN" {
@@ -177,7 +177,7 @@ func TestMergeTarget_MaskedURLAndHeaderKeepStoredValues(t *testing.T) {
 		t.Fatalf("masked header not restored: %v", m)
 	}
 	// A genuinely new URL replaces the stored one.
-	got = mergeTarget([]byte(`{"url":"https://other.example.com/h"}`), stored)
+	got, _ = mergeTarget([]byte(`{"url":"https://other.example.com/h"}`), stored)
 	_ = json.Unmarshal(got, &m)
 	if m["url"] != "https://other.example.com/h" {
 		t.Fatalf("new url not applied: %v", m)
@@ -235,7 +235,7 @@ func TestEndpointCreate_EnforcesTenantEndpointCap(t *testing.T) {
 	body := `{"name":"n","url":"https://example.com"}`
 	r := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(body))
 	r.SetPathValue("id", "abc")
-	r = r.WithContext(oidcauth.ContextWithIdentity(r.Context(), oidcauth.Identity{Authenticated: true, Subject: "u", Source: "session"}))
+	r = r.WithContext(oidcauth.ContextWithIdentity(r.Context(), oidcauth.Identity{Authenticated: true, Subject: "u", Source: "session", Roles: []string{"oidc-admin"}}))
 	h := NewEndpointsHandler(db, nil)
 	h.guard = testGuard()
 	rec := httptest.NewRecorder()

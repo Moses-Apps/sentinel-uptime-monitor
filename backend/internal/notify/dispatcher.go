@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/moses-platform/fullstack-oidc/internal/cred"
 	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 )
 
@@ -25,7 +26,24 @@ type DBDispatcher struct {
 	db      *sql.DB
 	client  *http.Client
 	guard   *ssrf.Guard
+	cipher  *cred.Cipher
 	actions *ActionDispatcher
+}
+
+// WithCipher sets the key used to open sealed webhook secrets.
+func (d *DBDispatcher) WithCipher(c *cred.Cipher) *DBDispatcher { d.cipher = c; return d }
+
+// parseTarget opens and decodes a stored design target.
+func (d *DBDispatcher) parseTarget(raw []byte) (Target, error) {
+	opened, err := cred.OpenTarget(d.cipher, raw)
+	if err != nil {
+		return Target{}, errors.New("credential encryption unavailable")
+	}
+	var t Target
+	if len(opened) > 0 {
+		_ = json.Unmarshal(opened, &t)
+	}
+	return t, nil
 }
 
 // NewDBDispatcher builds a DBDispatcher with a bounded-timeout HTTP client for
@@ -160,9 +178,12 @@ func (d *DBDispatcher) Dispatch(ctx context.Context, t Transition) ([]DeliveryRe
 		res.Subject = Render(ds.subjectTmpl, vars)
 		res.Body = Render(ds.bodyTmpl, vars)
 
-		var tgt Target
-		if len(ds.targetRaw) > 0 {
-			_ = json.Unmarshal(ds.targetRaw, &tgt)
+		tgt, terr := d.parseTarget(ds.targetRaw)
+		if terr != nil {
+			res.Status, res.Detail = "failed", terr.Error()
+			d.finish(ctx, ds.id, t.OutageID, t.Kind, res.Status, res.Detail)
+			results = append(results, res)
+			continue
 		}
 
 		status, detail := d.deliver(ctx, deliverInput{

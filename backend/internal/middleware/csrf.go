@@ -4,8 +4,10 @@
 // (relative to the templates monorepo root)
 //
 // To re-sync after upstream changes, run (from the templates monorepo root):
-//   sed 's/^package csrf$/package middleware/' shared/csrf-go/csrf.go \
-//     > fullstack-oidc/backend/internal/middleware/csrf.go.body && ...
+//
+//	sed 's/^package csrf$/package middleware/' shared/csrf-go/csrf.go \
+//	  > fullstack-oidc/backend/internal/middleware/csrf.go.body && ...
+//
 // (or hand-copy, changing only the package clause).
 //
 // ---------------------------------------------------------------------------

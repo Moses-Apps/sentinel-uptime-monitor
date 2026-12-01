@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -127,6 +128,7 @@ func authenticatedEndpointRequest(t *testing.T, method, target, endpointID strin
 		Authenticated: true,
 		Subject:       "user-1",
 		Source:        "session",
+		Roles:         []string{"oidc-admin"},
 	}))
 }
 
@@ -138,8 +140,11 @@ type queryResult struct {
 }
 
 type queryScript struct {
-	t       *testing.T
-	results []queryResult
+	t        *testing.T
+	results  []queryResult
+	skipArgs bool   // do not compare args (captured in lastArgs instead)
+	lastArgs string // fmt of the args of the last query
+	allArgs  []string
 }
 
 func (s *queryScript) pop(query string, args []driver.NamedValue) (driver.Rows, error) {
@@ -149,7 +154,7 @@ func (s *queryScript) pop(query string, args []driver.NamedValue) (driver.Rows, 
 	}
 	want := s.results[0]
 	s.results = s.results[1:]
-	if strings.Join(strings.Fields(query), " ") != strings.Join(strings.Fields(want.query), " ") {
+	if want.query != "" && strings.Join(strings.Fields(query), " ") != strings.Join(strings.Fields(want.query), " ") {
 		s.t.Errorf("query mismatch:\n got: %s\nwant: %s", query, want.query)
 		return nil, errors.New("query mismatch")
 	}
@@ -157,7 +162,16 @@ func (s *queryScript) pop(query string, args []driver.NamedValue) (driver.Rows, 
 	for i := range args {
 		gotArgs[i] = args[i].Value
 	}
-	if !reflect.DeepEqual(gotArgs, want.args) {
+	printable := make([]any, len(gotArgs))
+	for i, a := range gotArgs {
+		if b, ok := a.([]byte); ok {
+			a = string(b)
+		}
+		printable[i] = a
+	}
+	s.lastArgs = fmt.Sprint(printable...)
+	s.allArgs = append(s.allArgs, s.lastArgs)
+	if !s.skipArgs && want.query != "" && !reflect.DeepEqual(gotArgs, want.args) {
 		s.t.Errorf("query args = %#v, want %#v", gotArgs, want.args)
 		return nil, errors.New("argument mismatch")
 	}

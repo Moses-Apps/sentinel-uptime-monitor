@@ -448,19 +448,49 @@ request goes through one policy (`backend/internal/ssrf`):
 | `SENTINEL_CRED_KEY` | platform-generated | AES-256-GCM key for private-endpoint passwords. |
 | `DB_PASSWORD` | required | From the platform's precreated PostgreSQL Secret (no default). |
 
-### Upgrading to 1.1.0 (behaviour changes)
+### Upgrading to 1.1.0 (behaviour changes, complete list)
 
-- Existing monitors that point at internal addresses (`localhost`, `*.svc`,
-  `10.x`, ...) now report DOWN with `target address not allowed`. Monitor them
-  through their public URL, or have an operator list the exact host in
-  `SENTINEL_ALLOWED_INTERNAL_HOSTS`.
-- Intervals below 30 s are run at 30 s; the API rejects values below 30.
-- Private-endpoint issuers must use `https`. Stored `http` issuers are still
-  contacted if public, but should be changed.
-- Existing check history may still contain raw error texts written by older
-  versions; new checks store only the fixed classes above.
-- Request-header values are no longer shown in the UI after saving. Re-enter a
-  value to replace it; leave the mask to keep it.
+1. **Writes need the `oidc-admin` role.** Creating or changing monitors,
+   credentials and notification designs, running "check now" and simulating
+   notifications fail closed: the signed-in person needs the app role in
+   `SENTINEL_WRITE_ROLE` (default `oidc-admin`, declared in
+   `moses-app.config.json` `access.roles`). Everyone who can open the app can
+   still read. A tenant admin grants the role in Moses (app access settings,
+   Roles); the UI says so. Setting `SENTINEL_WRITE_ROLE` to an explicitly empty
+   value reopens writes to every tenant member (not recommended).
+2. **Agents get 403 on every write route** (`agent_forbidden`), whatever roles
+   they were granted; `api/openapi.json` lists read operations only.
+3. **Internal targets report DOWN** (`target address not allowed`): `localhost`,
+   `*.svc`, `*.cluster.local`, private/link-local/metadata addresses. Use the
+   public URL, or an operator lists exact hosts in `SENTINEL_ALLOWED_INTERNAL_HOSTS`.
+4. **Redirects**: a monitor or webhook that carries request headers or a
+   token never follows a redirect to another scheme, host or port, and no
+   redirect goes from https to http; the redirect is the result (DOWN
+   `redirect not followed`, status 3xx). Header-less requests follow up to 5
+   validated hops.
+5. **Secrets are bound to their destination.** Changing a monitor's or webhook's
+   scheme, host or port clears its stored request headers (and a private
+   monitor's sign-in credentials) unless you send new values in the same
+   request; the response carries a `notice` and the UI shows it. A path change
+   on the same host keeps them.
+6. **Header values and webhook URLs are never shown**: names are listed with a
+   mask, webhook URLs are reduced to `scheme://host/********`; send the mask back
+   to keep the stored value. Delivery details no longer contain webhook URLs.
+7. **Encrypted at rest**: request-header values, webhook and mail-provider URLs
+   and webhook headers are AES-256-GCM sealed (random nonce per value, key
+   `SENTINEL_CRED_KEY`). Existing plaintext rows are sealed at startup
+   (idempotent). Without the key the API refuses to store new secrets
+   (`503 encryption_unavailable`); it never stores plaintext.
+8. **Intervals** below 30 s are run at 30 s and rejected by the API; at most 100
+   monitors (`SENTINEL_MAX_ENDPOINTS`); "check now" at most every 10 s.
+9. **`DB_PASSWORD` has no default any more**: the backend refuses to start
+   without it (the chart injects it from the platform's PostgreSQL Secret).
+10. **Private-endpoint issuers must be `https`** and public.
+11. **Sessions**: the session cookie is now encrypted (users sign in once more
+    after the upgrade) and the sign-in request carries a `nonce` that the ID
+    token must echo. The cookie name follows `MOSES_OIDC_COOKIE_NAMESPACE`.
+12. Check history written by older versions may contain raw error texts; new
+    checks store only fixed classes. Request bodies are capped at 1 MiB.
 
 ## Compatibility
 
@@ -485,13 +515,20 @@ request goes through one policy (`backend/internal/ssrf`):
   covered. Data is scoped by the deploy-pinned tenant id, never by a header.
 - **Internal monitoring is off by default** (see the operator allow-list above).
   A tenant cannot monitor its own app's cluster Service without an admin.
-- **No outbound allow-list per tenant user**: any signed-in tenant member may
-  add public monitors and webhooks unless `SENTINEL_WRITE_ROLE` is set.
-- Request headers and webhook URLs are stored in the database as entered (only
-  the Keycloak password is encrypted at rest).
-- The vendored `oidcauth` has not been re-synced with the default template (its
-  nonce check, encrypted session cookie and role refresh); the app-specific
-  silent-refresh and per-state handshake cookie fixes are kept.
+- Writers need `SENTINEL_WRITE_ROLE` (default `oidc-admin`); any holder of that
+  role may add any public monitor or webhook and may edit any monitor (no
+  per-creator ownership).
+- The vendored `oidcauth` has the template's nonce check and AES-GCM session
+  cookie, but not its roles-snapshot refresh (`rolesStale`) nor
+  `MOSES_OIDC_SESSION_MAX_AGE_SECONDS`: the app refreshes at access-token
+  expiry and the session is capped at 8 h. A role revocation therefore takes
+  effect at the next access-token refresh (minutes), not within ~2 minutes. The
+  app's per-state handshake cookies and silent refresh are kept.
+- No egress NetworkPolicy ships in the chart (the default templates ship none);
+  default-deny egress is owned by the platform's app-egress control.
+- Automatic notifications on outage transitions are not wired to the engine in
+  this repository (only "simulate" delivers); this predates 1.1.0.
+- Per-host probe limiting keys on the hostname, not the resolved address.
 - Unverified in this release: the container images and the Helm chart on a real
   cluster (only `helm template`/`lint` and Go/JS tests were run).
 - The template's demo routes (`/api/v1/entries`, `/api/v1/admin-area`) are still

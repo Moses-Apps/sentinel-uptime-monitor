@@ -121,11 +121,12 @@ globalEnv:
   #     privately (e.g. one tenant app Service "app.tenant-ns.svc"). Loopback,
   #     link-local, metadata and reserved ranges stay refused. Default: none.
   #   SENTINEL_WRITE_ROLE  app role required to create/change monitors,
-  #     credentials and notification designs (e.g. oidc-admin). Default: any
-  #     signed-in tenant member. Agents are always refused.
+  #     credentials and notification designs. Default oidc-admin (writes fail
+  #     closed); an explicitly EMPTY value lets every signed-in tenant member
+  #     write (not recommended). Agents are always refused.
   #   SENTINEL_MAX_ENDPOINTS  cap on monitors per deployment (default 100).
   SENTINEL_ALLOWED_INTERNAL_HOSTS: ""
-  SENTINEL_WRITE_ROLE: ""
+  SENTINEL_WRITE_ROLE: "oidc-admin"
   SENTINEL_MAX_ENDPOINTS: ""
 
 postgresql:

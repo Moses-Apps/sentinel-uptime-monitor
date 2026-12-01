@@ -59,6 +59,7 @@ export default function EndpointForm({
   const [regex, setRegex] = useState(endpoint?.expected_body_regex ?? '');
   const [interval, setInterval] = useState(endpoint?.interval_seconds ?? 60);
   const [timeout, setTimeout] = useState(endpoint?.timeout_seconds ?? 10);
+  const [notice, setNotice] = useState('');
   const [headers, setHeaders] = useState<HeaderRow[]>(toRows(endpoint?.request_headers ?? {}));
   const [enabled, setEnabled] = useState(endpoint?.is_enabled ?? true);
 
@@ -142,13 +143,19 @@ export default function EndpointForm({
       };
     }
 
-    const opts = { onSuccess: onDone };
+    const opts = { onSuccess: (saved?: { notice?: string }) => (saved?.notice ? setNotice(saved.notice) : onDone()) };
     if (endpoint) update.mutate({ id: endpoint.id, input }, opts);
     else create.mutate(input, opts);
   }
 
   return (
     <form className="form" onSubmit={onSubmit}>
+      {notice && (
+        <div className="banner banner-warn" role="status">
+          {notice}{' '}
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onDone}>Close</button>
+        </div>
+      )}
       <div className="field">
         <span className="field-label">Type</span>
         <div className="segmented" role="radiogroup" aria-label="Endpoint type">

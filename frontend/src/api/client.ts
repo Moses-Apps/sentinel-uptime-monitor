@@ -25,6 +25,10 @@ export interface MeResponse {
   username: string;
   roles: string[];
   is_app_admin: boolean;
+  /** Whether this person may create/change monitors, credentials and designs. */
+  can_write?: boolean;
+  /** The app role a tenant admin must grant for that. */
+  write_role?: string;
 }
 
 /** Always-public app metadata from GET /api/v1/public-info. */
@@ -305,6 +309,8 @@ export interface Endpoint {
   is_enabled: boolean;
   created_at: string;
   updated_at: string;
+  /** Set on an update that cleared stored headers/credentials (address moved to another host). */
+  notice?: string;
   /** Present for private endpoints (metadata only, never the secret). */
   credential?: CredentialMeta | null;
 }

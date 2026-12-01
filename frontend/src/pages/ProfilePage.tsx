@@ -65,6 +65,13 @@ export default function ProfilePage() {
   return (
     <div className="page" style={{ '--chip': profile.color } as CSSProperties}>
       <BackLink />
+      {me && me.can_write === false && (
+        <div className="banner banner-warn" role="note" style={{ marginBottom: 'var(--spacing-4)' }}>
+          You can view monitors but not change them: adding or editing monitors, sign-in credentials and notification
+          targets needs the <strong>{me.write_role || 'oidc-admin'}</strong> role for this app. A tenant admin grants it in
+          Moses under the app&apos;s access settings (Roles).
+        </div>
+      )}
 
       <section className="card profile-detail">
         <span className="profile-detail-dot" />

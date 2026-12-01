@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/moses-platform/fullstack-oidc/internal/config"
+	"github.com/moses-platform/fullstack-oidc/internal/cred"
 	"github.com/moses-platform/fullstack-oidc/internal/notify"
 	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 )
@@ -23,6 +24,14 @@ type NotificationsHandler struct {
 	db         *sql.DB
 	dispatcher *notify.DBDispatcher
 	guard      *ssrf.Guard
+	cipher     *cred.Cipher
+}
+
+// WithCipher sets the key used to seal webhook secrets at rest.
+func (h *NotificationsHandler) WithCipher(c *cred.Cipher) *NotificationsHandler {
+	h.cipher = c
+	h.dispatcher.WithCipher(c)
+	return h
 }
 
 // NewNotificationsHandler builds a NotificationsHandler.
@@ -55,6 +64,8 @@ type NotificationDesign struct {
 	IsEnabled       bool            `json:"is_enabled"`
 	CreatedAt       time.Time       `json:"created_at"`
 	UpdatedAt       time.Time       `json:"updated_at"`
+	// Notice is set on an update that cleared stored secrets.
+	Notice string `json:"notice,omitempty"`
 }
 
 var (
@@ -98,6 +109,7 @@ func (h *NotificationsHandler) List(w http.ResponseWriter, r *http.Request) {
 	out := []NotificationDesign{}
 	for rows.Next() {
 		d, err := scanDesign(rows)
+		d.Target = h.openTarget(d.Target)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "scan_failed")
 			return
@@ -177,6 +189,26 @@ func (in designInput) validate(g *ssrf.Guard) (name, channel, trigger string, ta
 	return name, channel, trigger, target, enabled, ""
 }
 
+// openTarget returns d's target with sealed secrets opened for display/merge
+// (the wire shape masks them again). On failure the sealed form is kept.
+func (h *NotificationsHandler) openTarget(raw json.RawMessage) json.RawMessage {
+	if o, err := cred.OpenTarget(h.cipher, raw); err == nil {
+		return o
+	}
+	return raw
+}
+
+// sealTarget encrypts the secret parts of a validated target; no key means
+// no storage of secrets.
+func (h *NotificationsHandler) sealTarget(w http.ResponseWriter, target []byte) ([]byte, bool) {
+	sealed, _, err := cred.SealTarget(h.cipher, target)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "encryption_unavailable")
+		return nil, false
+	}
+	return sealed, true
+}
+
 // validateResolved additionally resolves the destination host and refuses it
 // when any answer is non-public (the request-time dial check stays the
 // authority).
@@ -221,6 +253,10 @@ func (h *NotificationsHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	target, ok := h.sealTarget(w, target)
+	if !ok {
+		return
+	}
 
 	row := h.db.QueryRowContext(r.Context(),
 		`INSERT INTO notification_designs
@@ -234,6 +270,7 @@ func (h *NotificationsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "insert_failed")
 		return
 	}
+	d.Target = h.openTarget(d.Target)
 	writeJSON(w, http.StatusCreated, d)
 }
 
@@ -252,6 +289,7 @@ func (h *NotificationsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "query_failed")
 		return
 	}
+	d.Target = h.openTarget(d.Target)
 	writeJSON(w, http.StatusOK, d)
 }
 
@@ -266,10 +304,16 @@ func (h *NotificationsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	// The API never returns webhook secrets; a masked URL/header value in the
 	// submitted target means "keep the stored one".
+	cleared := false
 	if len(in.Target) > 0 {
 		cur, err := scanDesign(h.db.QueryRowContext(r.Context(), designSelectByID, config.SelfTenantID(), r.PathValue("id")))
 		if err == nil {
-			in.Target = mergeTarget(in.Target, cur.Target)
+			storedTarget, oerr := cred.OpenTarget(h.cipher, cur.Target)
+			if oerr != nil {
+				writeError(w, http.StatusServiceUnavailable, "encryption_unavailable")
+				return
+			}
+			in.Target, cleared = mergeTarget(in.Target, storedTarget)
 		}
 	}
 	name, channel, trigger, target, enabled, code := in.validate(h.guard)
@@ -282,6 +326,10 @@ func (h *NotificationsHandler) Update(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "target_not_allowed")
 			return
 		}
+	}
+	target, ok := h.sealTarget(w, target)
+	if !ok {
+		return
 	}
 	row := h.db.QueryRowContext(r.Context(),
 		`UPDATE notification_designs d
@@ -302,6 +350,10 @@ func (h *NotificationsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "update_failed")
 		return
+	}
+	d.Target = h.openTarget(d.Target)
+	if cleared {
+		d.Notice = clearedNotice
 	}
 	writeJSON(w, http.StatusOK, d)
 }

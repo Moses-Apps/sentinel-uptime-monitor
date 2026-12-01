@@ -75,6 +75,13 @@ func main() {
 	}
 	log.Println("Database migration complete")
 
+	// Encrypt request headers and webhook secrets written by earlier versions
+	// (idempotent). Without a key nothing is stored in plaintext afterwards:
+	// the API refuses new secrets (503 encryption_unavailable).
+	if err := cred.MigrateStoredSecrets(context.Background(), db, credCipher); err != nil {
+		log.Fatalf("Sealing stored secrets failed: %v", err)
+	}
+
 	// Build the OIDC middleware from the platform-injected env. When
 	// the OIDC vars are absent the middleware degrades to pass-through
 	// (public routes + header-trust still work) — Validate() is logged
@@ -251,7 +258,7 @@ func buildMux(basePath string, oidcEnabled bool, entriesHandler *handler.Entries
 func registerSentinelRoutes(mux *http.ServeMux, basePath string, db *sql.DB, credCipher *cred.Cipher, checker handler.CheckRunner) {
 	profiles := handler.NewProfilesHandler(db)
 	statusH := handler.NewStatusHandler(db)
-	endpoints := handler.NewEndpointsHandler(db, checker)
+	endpoints := handler.NewEndpointsHandler(db, checker).WithCipher(credCipher)
 	credentials := handler.NewCredentialsHandler(db, credCipher)
 
 	r := func(pattern string, h http.HandlerFunc) {
@@ -289,7 +296,7 @@ func registerSentinelRoutes(mux *http.ServeMux, basePath string, db *sql.DB, cre
 	r("DELETE /api/v1/endpoints/{id}/credentials", credentials.Delete)
 
 	// Notification designs + delivery (altitude 3) — Lane C.
-	notifications := handler.NewNotificationsHandler(db)
+	notifications := handler.NewNotificationsHandler(db).WithCipher(credCipher)
 	r("GET /api/v1/profiles/{id}/notifications", notifications.List)
 	r("POST /api/v1/profiles/{id}/notifications", notifications.Create)
 	r("POST /api/v1/profiles/{id}/notifications/preview", notifications.Preview)

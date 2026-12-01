@@ -60,11 +60,13 @@ func Decide(spec Spec, statusCode int, body []byte, transportErr error) Result {
 		return Result{Status: status.Down, StatusCode: 0, Error: ssrf.ClassifyError(transportErr)}
 	}
 	if !containsInt(spec.ExpectedStatusCodes, statusCode) {
-		return Result{
-			Status:     status.Down,
-			StatusCode: statusCode,
-			Error:      "unexpected status code",
+		msg := "unexpected status code"
+		if statusCode >= 300 && statusCode < 400 {
+			// Redirects that carry credentials, change origin or downgrade to
+			// http are not followed; say so instead of a bare status.
+			msg = "redirect not followed"
 		}
+		return Result{Status: status.Down, StatusCode: statusCode, Error: msg}
 	}
 	if spec.ExpectedBodyRegex != "" {
 		re, err := regexp.Compile(spec.ExpectedBodyRegex)

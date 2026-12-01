@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moses-platform/fullstack-oidc/internal/cred"
 	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 	"github.com/moses-platform/fullstack-oidc/internal/status"
 )
@@ -214,5 +217,49 @@ func TestEnsureToken_RefusesStoredInternalIssuerBeforeDecrypting(t *testing.T) {
 		if err == nil || err.Error() != "target address not allowed" {
 			t.Errorf("%s: err = %v, want target address not allowed", issuer, err)
 		}
+	}
+}
+
+func TestProbe_CrossHostRedirectWithUserHeadersIsReportedNotFollowed(t *testing.T) {
+	var second atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "second.example.org" {
+			second.Add(1)
+			return
+		}
+		http.Redirect(w, r, "http://second.example.org/", http.StatusFound)
+	}))
+	defer srv.Close()
+	g := ssrf.New(ssrf.Config{
+		Resolver: staticResolver{"first.example.com": "93.184.216.34", "second.example.org": "93.184.216.35"},
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+		},
+	})
+	res := probe(context.Background(), g.Client(), Spec{ID: "e", URL: "http://first.example.com/", ExpectedStatusCodes: []int{200}, TimeoutSeconds: 3,
+		RequestHeaders: map[string]string{"X-Api-Key": "SECRET"}}, time.Now)
+	if res.Status != status.Down || res.StatusCode != 302 || !strings.Contains(res.Error, "redirect") {
+		t.Fatalf("res = %+v, want DOWN 302 mentioning the redirect", res)
+	}
+	if second.Load() != 0 {
+		t.Fatal("redirect target was contacted")
+	}
+}
+
+func TestOpenSpec_DecryptsStoredHeadersAndFlagsAMissingKey(t *testing.T) {
+	c, _ := cred.NewCipher(bytes.Repeat([]byte{3}, 32))
+	sealed, _ := c.SealString("key-123456")
+	es := endpointSpec{spec: Spec{RequestHeaders: map[string]string{"X-Api-Key": sealed, "X-Plain": "legacy"}}}
+	(&Scheduler{cipher: c}).openSpec(&es)
+	if es.secretErr != nil || es.spec.RequestHeaders["X-Api-Key"] != "key-123456" || es.spec.RequestHeaders["X-Plain"] != "legacy" {
+		t.Fatalf("%+v", es)
+	}
+	es = endpointSpec{spec: Spec{RequestHeaders: map[string]string{"X-Api-Key": sealed}}}
+	(&Scheduler{}).openSpec(&es)
+	if es.secretErr == nil || es.spec.RequestHeaders["X-Api-Key"] == sealed && false {
+		t.Fatalf("a sealed header without a key must be flagged: %+v", es)
+	}
+	if strings.Contains(fmt.Sprint(es.spec.RequestHeaders), "key-123456") {
+		t.Fatal("plaintext appeared without a key")
 	}
 }

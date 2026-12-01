@@ -194,6 +194,12 @@ func (s *Scheduler) runProbe(ctx context.Context, es endpointSpec) {
 	}
 
 	var res Result
+	if es.secretErr != nil {
+		if perr := s.persist(ctx, spec.ID, secretFailure()); perr != nil {
+			log.Printf("engine: persist check for endpoint %s failed: %v", spec.ID, perr)
+		}
+		return
+	}
 	if es.auth != nil {
 		token, err := s.ensureToken(ctx, es.auth)
 		if err != nil {
@@ -257,9 +263,27 @@ type privateAuth struct {
 // endpointSpec couples a probe Spec with its scheduling interval and, for
 // private endpoints, the credential context needed to authenticate.
 type endpointSpec struct {
-	spec     Spec
-	interval time.Duration
-	auth     *privateAuth // nil for public endpoints
+	spec      Spec
+	interval  time.Duration
+	auth      *privateAuth // nil for public endpoints
+	secretErr error        // stored header secrets could not be opened
+}
+
+// openSpec decrypts the stored request-header values of a spec.
+func (s *Scheduler) openSpec(es *endpointSpec) {
+	opened, err := cred.OpenMap(s.cipher, es.spec.RequestHeaders)
+	if err != nil {
+		es.secretErr = errors.New("credential encryption unavailable")
+		es.spec.RequestHeaders = nil // never use (or leak) sealed values
+		return
+	}
+	es.spec.RequestHeaders = opened
+}
+
+// secretFailure is the DOWN result for an endpoint whose stored header
+// secrets cannot be opened (no key / wrong key).
+func secretFailure() Result {
+	return Result{Status: status.Down, Error: "credential encryption unavailable"}
 }
 
 // ErrEndpointNotFound is returned by CheckNow/loadOne when no endpoint with the
@@ -349,6 +373,7 @@ func (s *Scheduler) loadEnabled(ctx context.Context) ([]endpointSpec, error) {
 		if err != nil {
 			return nil, err
 		}
+		s.openSpec(&es)
 		out = append(out, es)
 	}
 	return out, rows.Err()
@@ -366,6 +391,9 @@ func (s *Scheduler) loadOne(ctx context.Context, endpointID string) (endpointSpe
 	es, err := scanSpecRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return endpointSpec{}, ErrEndpointNotFound
+	}
+	if err == nil {
+		s.openSpec(&es)
 	}
 	return es, err
 }
@@ -385,6 +413,13 @@ func (s *Scheduler) CheckNow(ctx context.Context, endpointID string) (Result, er
 		return Result{}, err
 	}
 	spec := es.spec
+	if es.secretErr != nil {
+		res := secretFailure()
+		if perr := s.persist(ctx, spec.ID, res); perr != nil {
+			return Result{}, perr
+		}
+		return res, nil
+	}
 
 	if es.auth != nil {
 		token, terr := s.ensureToken(ctx, es.auth)

@@ -200,3 +200,27 @@ func TestChart_OperatorKnobsReachTheBackend(t *testing.T) {
 		t.Error("SENTINEL_WRITE_ROLE was not rendered into a container")
 	}
 }
+
+// Writes fail closed: without an operator override the chart renders the
+// admin role (an EMPTY value would be the documented opt-out).
+func TestChart_WriteRoleDefaultsToAdmin(t *testing.T) {
+	docs := render(t, "--set", "postgresql.auth.existingSecret=pg")
+	found := false
+	for _, w := range workloads(docs) {
+		cs, _ := get(w, "spec", "template", "spec", "containers").([]any)
+		for _, c := range cs {
+			env, _ := get(c, "env").([]any)
+			for _, e := range env {
+				if get(e, "name") == "SENTINEL_WRITE_ROLE" {
+					found = true
+					if get(e, "value") != "oidc-admin" {
+						t.Errorf("SENTINEL_WRITE_ROLE = %v, want oidc-admin", get(e, "value"))
+					}
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("SENTINEL_WRITE_ROLE not rendered")
+	}
+}

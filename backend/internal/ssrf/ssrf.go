@@ -365,14 +365,78 @@ func (g *Guard) Client() *http.Client {
 	}
 }
 
+// originOf returns scheme://host:port with default ports spelled out, lower
+// case and without a trailing dot ("" when the URL cannot be parsed).
+func originOf(u *url.URL) string {
+	if u == nil || u.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(normHost(u.Hostname()), port)
+}
+
+// SameOrigin reports whether two URLs share scheme, host and port.
+func SameOrigin(a, b string) bool {
+	ua, errA := url.Parse(strings.TrimSpace(a))
+	ub, errB := url.Parse(strings.TrimSpace(b))
+	if errA != nil || errB != nil {
+		return false
+	}
+	oa := originOf(ua)
+	return oa != "" && oa == originOf(ub)
+}
+
+// benignHeaders are the only headers a monitor or webhook request may carry
+// without being treated as holding a secret.
+var benignHeaders = map[string]bool{"Content-Type": true, "Accept": true, "User-Agent": true}
+
+func carriesUserHeaders(h http.Header) bool {
+	for k := range h {
+		if !benignHeaders[http.CanonicalHeaderKey(k)] {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckRedirect validates every hop and caps the chain. Past the cap the last
 // response is returned as-is (the caller sees the 3xx status).
+//
+// Secrets stay with the origin they were configured for: a request carrying
+// any user-configured header (API keys, bearer tokens) never follows a
+// redirect to another scheme, host or port; the redirect itself is the result
+// and nothing is sent to the new location. An https -> http hop is never
+// followed. A header-less request may follow a cross-origin hop (the target
+// is re-validated), and then carries nothing but the benign headers.
 func (g *Guard) CheckRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= g.maxRedirects {
 		return http.ErrUseLastResponse
 	}
 	if err := g.ValidateURL(req.URL.String()); err != nil {
 		return blocked("redirect target")
+	}
+	first := via[0]
+	if strings.EqualFold(first.URL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
+		return http.ErrUseLastResponse
+	}
+	if originOf(first.URL) != originOf(req.URL) {
+		if carriesUserHeaders(first.Header) {
+			return http.ErrUseLastResponse
+		}
+		for k := range req.Header {
+			if !benignHeaders[http.CanonicalHeaderKey(k)] {
+				req.Header.Del(k)
+			}
+		}
 	}
 	return nil
 }

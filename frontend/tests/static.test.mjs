@@ -70,3 +70,15 @@ describe('form limits mirror the backend', () => {
     expect(form).toMatch(/type="number" min=\{30\}/);
   });
 });
+
+describe('write-role and clearing notices are shown to the person', () => {
+  it('ProfilePage explains why a viewer cannot edit and where the role is granted', () => {
+    const page = read('src/pages/ProfilePage.tsx');
+    expect(page).toMatch(/can_write === false/);
+    expect(page).toMatch(/grants it in/);
+  });
+  it('EndpointForm keeps the form open to show the "credentials cleared" notice', () => {
+    const form = read('src/components/profile/EndpointForm.tsx');
+    expect(form).toMatch(/saved\?\.notice/);
+  });
+});

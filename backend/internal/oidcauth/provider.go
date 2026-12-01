@@ -169,13 +169,16 @@ func rewriteToInternalHost(discovered, internalIssuer string) string {
 // returns immediately with a code if the user already has an SSO
 // session, or with `error=login_required` if not — no login page is
 // shown. The middleware uses that for the in-iframe case.
-func (p *provider) authorizeRedirectURL(redirectURI, state, codeChallenge, prompt string) string {
+func (p *provider) authorizeRedirectURL(redirectURI, state, codeChallenge, nonce, prompt string) string {
 	q := url.Values{}
 	q.Set("response_type", "code")
 	q.Set("client_id", p.cfg.ClientID)
 	q.Set("redirect_uri", redirectURI)
 	q.Set("scope", "openid profile email")
 	q.Set("state", state)
+	if nonce != "" {
+		q.Set("nonce", nonce)
+	}
 	q.Set("code_challenge", codeChallenge)
 	q.Set("code_challenge_method", "S256")
 	if prompt != "" {
@@ -317,11 +320,12 @@ func (p *provider) refreshToken(ctx context.Context, refreshToken string) (*toke
 // verifyIDToken validates an ID token's signature + claims against the
 // internally-fetched JWKS, using the EXTERNAL issuer for the `iss`
 // check (the token is minted by the external issuer).
-func (p *provider) verifyIDToken(ctx context.Context, idToken string) (*Claims, error) {
+func (p *provider) verifyIDToken(ctx context.Context, idToken, expectedNonce string) (*Claims, error) {
 	if p.keys == nil {
 		return nil, fmt.Errorf("oidcauth: provider not discovered")
 	}
 	return verifyToken(ctx, idToken, p.keys, verifyOptions{
+		expectedNonce:    expectedNonce,
 		expectedIssuer:   p.cfg.Issuer,
 		expectedAudience: p.cfg.expectedAudience(),
 	})

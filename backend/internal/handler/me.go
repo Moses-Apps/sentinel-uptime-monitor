@@ -38,6 +38,11 @@ func Me(w http.ResponseWriter, r *http.Request) {
 		// shows it, but the truth is computed here from the token, not
 		// trusted from the client.
 		"is_app_admin": id.HasRole(roleAdmin),
+		// can_write / write_role tell the UI whether this person may create or
+		// change monitors, credentials and notification designs, and which app
+		// role a tenant admin must grant otherwise. The server enforces it.
+		"can_write":  canWrite(id),
+		"write_role": writeRole(),
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)

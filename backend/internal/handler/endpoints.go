@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/moses-platform/fullstack-oidc/internal/config"
+	"github.com/moses-platform/fullstack-oidc/internal/cred"
 	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 )
 
@@ -47,7 +48,11 @@ type EndpointsHandler struct {
 	db      *sql.DB
 	checker CheckRunner // nil ⇒ manual "check now" route is disabled (503)
 	guard   *ssrf.Guard // outbound target policy applied on save
+	cipher  *cred.Cipher
 }
+
+// WithCipher sets the key used to seal request-header values at rest.
+func (h *EndpointsHandler) WithCipher(c *cred.Cipher) *EndpointsHandler { h.cipher = c; return h }
 
 // NewEndpointsHandler builds an EndpointsHandler. checker backs the manual
 // "check now" route; pass nil to disable it (e.g. in tests).
@@ -71,6 +76,8 @@ type Endpoint struct {
 	IsEnabled           bool              `json:"is_enabled"`
 	CreatedAt           time.Time         `json:"created_at"`
 	UpdatedAt           time.Time         `json:"updated_at"`
+	// Notice is set on an update that cleared stored secrets.
+	Notice string `json:"notice,omitempty"`
 }
 
 // MarshalJSON hides request-header VALUES (API keys, bearer tokens): only the
@@ -204,6 +211,9 @@ func (h *EndpointsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, code)
 		return
 	}
+	if !h.sealHeaders(w, &v, in.RequestHeaders) {
+		return
+	}
 	if err := h.guard.ValidateURLResolving(r.Context(), v.url); err != nil {
 		writeError(w, http.StatusBadRequest, "url_target_not_allowed")
 		return
@@ -272,10 +282,31 @@ func (h *EndpointsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	// The API never returns stored header values; a masked value in the
 	// submitted map means "keep the stored one".
-	in.RequestHeaders = mergeHeaders(in.RequestHeaders, existing.RequestHeaders)
+	// Secrets are bound to their destination: a new scheme/host/port drops the
+	// stored header values, and a private monitor loses its credentials.
+	newURL := strings.TrimSpace(in.URL)
+	storedHeaders, oerr := cred.OpenMap(h.cipher, existing.RequestHeaders)
+	if oerr != nil {
+		writeError(w, http.StatusServiceUnavailable, "encryption_unavailable")
+		return
+	}
+	var cleared bool
+	in.RequestHeaders, cleared = retargetHeaders(existing.URL, newURL, in.RequestHeaders, storedHeaders)
+	kind := existing.Kind
+	if kind == "private" && !ssrf.SameOrigin(existing.URL, newURL) {
+		if err := h.db.QueryRowContext(r.Context(),
+			`DELETE FROM endpoint_credentials WHERE endpoint_id = $1 RETURNING id`, id).Scan(new(string)); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusInternalServerError, "update_failed")
+			return
+		}
+		kind, cleared = "public", true
+	}
 	v, code, ok := normalizeEndpointInput(h.guard, in)
 	if !ok {
 		writeError(w, http.StatusBadRequest, code)
+		return
+	}
+	if !h.sealHeaders(w, &v, in.RequestHeaders) {
 		return
 	}
 	if err := h.guard.ValidateURLResolving(r.Context(), v.url); err != nil {
@@ -283,15 +314,9 @@ func (h *EndpointsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	row := h.db.QueryRowContext(r.Context(),
-		`UPDATE endpoints
-		    SET name = $2, url = $3, method = $4, expected_status_codes = $5::int[],
-		        expected_body_regex = $6, interval_seconds = $7, timeout_seconds = $8,
-		        request_headers = $9::jsonb, is_enabled = $10, updated_at = now()
-		  WHERE id = $1
-		 RETURNING `+endpointCols,
+	row := h.db.QueryRowContext(r.Context(), updateEndpointQuery,
 		id, v.name, v.url, v.method, v.codesLiteral, v.bodyRegex,
-		v.interval, v.timeout, v.headersJSON, v.isEnabled)
+		v.interval, v.timeout, v.headersJSON, v.isEnabled, kind)
 	e, err := scanEndpoint(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found")
@@ -301,7 +326,28 @@ func (h *EndpointsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "update_failed")
 		return
 	}
+	if cleared {
+		e.Notice = clearedNotice
+	}
 	writeJSON(w, http.StatusOK, e)
+}
+
+// sealHeaders replaces the DB-bound header JSON with its encrypted form. With
+// no key and at least one header value the request is refused: secrets are
+// never stored in plaintext.
+func (h *EndpointsHandler) sealHeaders(w http.ResponseWriter, v *normalizedEndpoint, headers map[string]string) bool {
+	sealed, err := cred.SealMap(h.cipher, headers)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "encryption_unavailable")
+		return false
+	}
+	b, err := json.Marshal(sealed)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_headers")
+		return false
+	}
+	v.headersJSON = string(b)
+	return true
 }
 
 // Delete removes an endpoint (cascading to its checks + outages).
@@ -459,6 +505,13 @@ func maxEndpoints() int {
 	}
 	return 100
 }
+
+const updateEndpointQuery = `UPDATE endpoints
+		    SET name = $2, url = $3, method = $4, expected_status_codes = $5::int[],
+		        expected_body_regex = $6, interval_seconds = $7, timeout_seconds = $8,
+		        request_headers = $9::jsonb, is_enabled = $10, kind = $11, updated_at = now()
+		  WHERE id = $1
+		 RETURNING ` + endpointCols
 
 // endpointCountQuery counts a tenant's monitors for the per-tenant cap.
 const endpointCountQuery = `SELECT count(*) FROM endpoints e JOIN profiles p ON p.id = e.profile_id WHERE p.tenant_id = $1`
