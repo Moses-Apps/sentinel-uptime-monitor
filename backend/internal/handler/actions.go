@@ -29,11 +29,12 @@ import (
 type ActionsHandler struct {
 	db         *sql.DB
 	dispatcher *notify.ActionDispatcher
+	sim        *rateLimiter
 }
 
 // NewActionsHandler builds an ActionsHandler.
 func NewActionsHandler(db *sql.DB) *ActionsHandler {
-	return &ActionsHandler{db: db, dispatcher: notify.NewActionDispatcher(db)}
+	return &ActionsHandler{db: db, dispatcher: notify.NewActionDispatcher(db), sim: simulateLimiter()}
 }
 
 // PlatformAction is the wire shape of a platform action.
@@ -361,7 +362,7 @@ func (h *ActionsHandler) Unapprove(w http.ResponseWriter, r *http.Request) {
 // approved + enabled actions whose trigger matches fire; the dedupe ledger and
 // per-action rate limit are exercised exactly as in production.
 func (h *ActionsHandler) Simulate(w http.ResponseWriter, r *http.Request) {
-	if !requireWriter(w, r) {
+	if !requireWriter(w, r) || !allowSimulate(w, r, h.sim) {
 		return
 	}
 	profileID := r.PathValue("id")

@@ -25,6 +25,7 @@ type NotificationsHandler struct {
 	dispatcher *notify.DBDispatcher
 	guard      *ssrf.Guard
 	cipher     *cred.Cipher
+	sim        *rateLimiter
 }
 
 // WithCipher sets the key used to seal webhook secrets at rest.
@@ -37,7 +38,7 @@ func (h *NotificationsHandler) WithCipher(c *cred.Cipher) *NotificationsHandler 
 // NewNotificationsHandler builds a NotificationsHandler.
 func NewNotificationsHandler(db *sql.DB) *NotificationsHandler {
 	g := ssrf.NewFromEnv()
-	return &NotificationsHandler{db: db, dispatcher: notify.NewDBDispatcherWithGuard(db, g), guard: g}
+	return &NotificationsHandler{db: db, dispatcher: notify.NewDBDispatcherWithGuard(db, g), guard: g, sim: simulateLimiter()}
 }
 
 // MarshalJSON hides webhook secrets (URL path/query, header values); see
@@ -452,7 +453,7 @@ type simulateInput struct {
 // enabled designs render and dispatch; the dedupe ledger prevents duplicates
 // when the same outage_id+transition is replayed.
 func (h *NotificationsHandler) Simulate(w http.ResponseWriter, r *http.Request) {
-	if !requireWriter(w, r) {
+	if !requireWriter(w, r) || !allowSimulate(w, r, h.sim) {
 		return
 	}
 	profileID := r.PathValue("id")

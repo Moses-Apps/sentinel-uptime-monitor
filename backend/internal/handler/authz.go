@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/moses-platform/fullstack-oidc/internal/oidcauth"
 )
@@ -63,4 +65,49 @@ func requireWriter(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	return true
+}
+
+// rateLimiter is a small per-key sliding-window limiter (in process).
+type rateLimiter struct {
+	mu     sync.Mutex
+	n      int
+	window time.Duration
+	now    func() time.Time
+	hits   map[string][]time.Time
+}
+
+func newRateLimiter(n int, window time.Duration, now func() time.Time) *rateLimiter {
+	return &rateLimiter{n: n, window: window, now: now, hits: map[string][]time.Time{}}
+}
+
+func (l *rateLimiter) allow(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	kept := l.hits[key][:0:0]
+	for _, t := range l.hits[key] {
+		if now.Sub(t) < l.window {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= l.n {
+		l.hits[key] = kept
+		return false
+	}
+	l.hits[key] = append(kept, now)
+	return true
+}
+
+// simulateLimiter is the default budget for the simulate routes: they send
+// real webhooks and platform-action calls, so a person gets 6 per minute.
+func simulateLimiter() *rateLimiter { return newRateLimiter(6, time.Minute, time.Now) }
+
+// allowSimulate applies l to the calling person; on refusal it answers 429.
+func allowSimulate(w http.ResponseWriter, r *http.Request, l *rateLimiter) bool {
+	if l == nil || l.allow(oidcauth.IdentityFrom(r.Context()).Subject) {
+		return true
+	}
+	w.Header().Set("Retry-After", "60")
+	writeError(w, http.StatusTooManyRequests, "rate_limited")
+	return false
 }

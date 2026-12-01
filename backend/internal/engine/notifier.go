@@ -125,7 +125,17 @@ func (n *Notifier) flapping(ev transitionEvent) bool {
 	if n.cfg.FlapMax <= 0 {
 		return false
 	}
+	// A recovery is always delivered, even while the endpoint is paused: the
+	// last message people see must not be a stale "down". It counts toward the
+	// cap but is never suppressed, and it ends the paused notice state.
 	now := n.cfg.Now()
+	if ev.Kind == notify.Up {
+		n.mu.Lock()
+		n.times[ev.EndpointID] = append(n.times[ev.EndpointID], now)
+		delete(n.noted, ev.EndpointID)
+		n.mu.Unlock()
+		return false
+	}
 	n.mu.Lock()
 	kept := n.times[ev.EndpointID][:0:0]
 	for _, t := range n.times[ev.EndpointID] {

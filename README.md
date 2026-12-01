@@ -304,7 +304,9 @@ delivered"**. There is **no retry**: the delivery ledger makes a re-delivery of
 the same outage transition a no-op, so a failed webhook is shown, not repeated.
 A flapping endpoint is capped at `SENTINEL_NOTIFY_MAX_PER_HOUR` (default 6)
 notifications per hour; the first skipped one raises one "paused: flapping"
-notice. `POST .../notifications/simulate` still drives the same path with a
+notice. A recovery ("back up") is never skipped. Webhook bodies, mail payloads
+and action prompts carry the monitor URL without query string, fragment or
+userinfo. `simulate` is limited to 6 calls per minute per person (429). `POST .../notifications/simulate` still drives the same path with a
 synthetic transition (pass a fixed `outage_id` twice to observe the dedupe).
 
 ### Platform invocation actions (SENT-5, Lane D)
@@ -570,7 +572,8 @@ Deployment is driven by `moses-app.config.json` (hybrid app: `frontend` +
 triggers build → Helm deploy → `/health` check.
 
 ```bash
-# Backend
+# Backend (database tests use a real PostgreSQL: TEST_DATABASE_URL, else a throwaway
+# `postgres:17-alpine` container via docker, else they skip)
 cd backend && go vet ./... && go test ./...
 
 # Frontend

@@ -171,10 +171,11 @@ func TestNotifier_FlapGuardPausesAnEndpointThatNotifiesTooOften(t *testing.T) {
 	}
 	f.wait(t, 4)
 	n.Enqueue(ev("flappy", notify.Down)) // 5th inside the window: suppressed, with ONE notice
-	n.Enqueue(ev("flappy", notify.Up))   // still suppressed, no second notice
+	n.Enqueue(ev("flappy", notify.Down)) // still suppressed, no second notice
+	n.Enqueue(ev("flappy", notify.Up))   // the recovery is ALWAYS delivered, even while paused
 	n.Enqueue(ev("steady", notify.Down)) // other endpoints are unaffected
-	f.wait(t, 1)
-	if len(f.got) != 5 || f.got[4].EndpointName != "API steady" {
+	f.wait(t, 2)
+	if len(f.got) != 6 || f.got[4].Kind != notify.Up || f.got[4].EndpointName != "API flappy" || f.got[5].EndpointName != "API steady" {
 		t.Fatalf("got %d transitions: %+v", len(f.got), f.got)
 	}
 	p.mu.Lock()

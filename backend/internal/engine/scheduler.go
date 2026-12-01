@@ -570,6 +570,7 @@ func (s *Scheduler) persist(ctx context.Context, endpointID string, res Result) 
 			 SELECT $1, now(), TRUE
 			  WHERE NOT EXISTS (
 			        SELECT 1 FROM outages WHERE endpoint_id = $1 AND is_open)
+			 ON CONFLICT (endpoint_id) WHERE is_open DO NOTHING
 			 RETURNING id`,
 			endpointID).Scan(&outageID)
 		switch {
