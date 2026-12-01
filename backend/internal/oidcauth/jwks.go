@@ -197,6 +197,8 @@ func (j jwkRSA) toRSA() (*rsa.PublicKey, error) {
 
 // Claims is the validated subset of an OIDC ID token exposed to handlers.
 type Claims struct {
+	// Nonce echoes the `nonce` of the authorization request (OIDC Core 3.1.3.7).
+	Nonce   string `json:"nonce"`
 	Subject string `json:"sub"`
 	// MosesUserID is the STABLE Moses platform user UUID, emitted by the
 	// tenant realm's moses_user_id protocol mapper (platform P3a). It is the
@@ -279,6 +281,7 @@ func (a audSlice) contains(v string) bool {
 
 // verifyOptions controls token validation. Split out for testability.
 type verifyOptions struct {
+	expectedNonce    string
 	expectedIssuer   string
 	expectedAudience string
 	now              func() time.Time
@@ -374,6 +377,14 @@ func parseClaims(payloadJSON []byte) (*Claims, error) {
 // validateClaims enforces iss / aud / exp. Split out for unit testing
 // without any RSA signing.
 func validateClaims(claims *Claims, opts verifyOptions) error {
+	// OIDC Core 3.1.3.7 rule 11: when a nonce was sent on the authorization
+	// request the ID token MUST carry it back verbatim; a missing claim is as
+	// fatal as a mismatch (an IdP that drops it gives no replay binding).
+	if opts.expectedNonce != "" {
+		if claims.Nonce == "" || subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(opts.expectedNonce)) != 1 {
+			return errors.New("oidcauth: token `nonce` is missing or does not match the authorization request")
+		}
+	}
 	now := time.Now
 	if opts.now != nil {
 		now = opts.now

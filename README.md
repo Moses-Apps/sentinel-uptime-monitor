@@ -217,7 +217,7 @@ encode. Errors use a stable `{"error": "<code>"}` envelope; 501 stubs add
 | `GET`/`PUT`/`DELETE` | `/api/v1/endpoints/{id}` | Fetch / update / delete one endpoint. |
 | `GET` | `/api/v1/endpoints/{id}/checks` | The endpoint's check series (newest first). |
 | `GET` | `/api/v1/endpoints/{id}/credentials` | Credential metadata (secret never returned). |
-| `PUT` | `/api/v1/endpoints/{id}/credentials` | Set/rotate Keycloak credentials (write-only password); promotes to `private`. |
+| `PUT` | `/api/v1/endpoints/{id}/credentials` | Set/rotate Keycloak credentials (write-only password; issuer must be https and public); promotes to `private`. |
 | `DELETE` | `/api/v1/endpoints/{id}/credentials` | Remove credentials; reverts to `public`. |
 
 See *Private-endpoint probing (Keycloak login)* above for the auth flow and its
@@ -282,12 +282,35 @@ design whose `trigger_on` matches the direction, renders and delivers it. It is
 NOTHING` before delivery, so a flapping endpoint or an at-least-once event
 re-firing the same `outage_id` is **deduped** (reported as `deduped`).
 
-Lane B integrates by calling the `notify.Dispatcher` interface
-(`OnTransition(ctx, Transition)`) after it opens/closes an outage. Until Lane B
-is merged, `notify.NopDispatcher` satisfies the contract (does nothing), and the
-`…/notifications/simulate` endpoint exercises the full render→dispatch→feed path
-against a synthetic transition — pass a fixed `outage_id` twice to observe the
-dedupe.
+**When notifications fire (wired since 1.1.0).** The monitoring engine calls the
+dispatcher on exactly two transitions: **up -> down** (an outage opens) and
+**down -> up** (the open outage closes, with its duration). Repeated failed
+probes, repeated successes and an endpoint that was already down before a
+restart do not notify: the outage lives in PostgreSQL, so a process that boots
+while an endpoint is DOWN opens nothing and sends nothing, and a failure that
+began while the app was down is opened (and notified, once) by the first probe
+after boot. Each profile design whose `trigger_on` matches (`down`, `up`,
+`both`) is delivered once per `(design, outage, transition)`. There is no
+consecutive-failure threshold and no quiet hours: an endpoint's first failed
+probe opens the outage. Platform actions (below) fire on the same transitions.
+
+Delivery runs off the probe loop through a bounded queue (256 events, 4 workers,
+30 s per dispatch), through the same outbound policy as everything else
+(public targets only, no headers across hosts, sealed secrets opened only at
+send time). A full queue drops the event with an in-app notice instead of
+blocking; a failed delivery is recorded (`notification_deliveries.status =
+failed`, sanitised detail) and raised as an in-app notice **"Notification not
+delivered"**. There is **no retry**: the delivery ledger makes a re-delivery of
+the same outage transition a no-op, so a failed webhook is shown, not repeated.
+A flapping endpoint is capped at `SENTINEL_NOTIFY_MAX_PER_HOUR` (default 10)
+messages per hour: an outage message is sent only if it fits together with the
+recovery it owes, and that recovery is always sent; a recovery whose outage
+message was withheld is not sent. When messages were withheld, one "paused:
+flapping" notice is raised per window and ONE summary stating the current state
+(still down, or back up) is sent when the pause window ends. Webhook bodies, mail payloads
+and action prompts carry the monitor URL without query string, fragment or
+userinfo. `simulate` is limited to 6 calls per minute per person (429). `POST .../notifications/simulate` still drives the same path with a
+synthetic transition (pass a fixed `outage_id` twice to observe the dedupe).
 
 ### Platform invocation actions (SENT-5, Lane D)
 
@@ -391,6 +414,160 @@ blocks downstream UI inherits:
 
 ---
 
+## Security (1.1.0)
+
+Sentinel makes outbound requests to addresses a **user** configures (monitors,
+the Keycloak issuer of a private monitor, notification webhooks). From inside
+the cluster that is a server-side request forgery surface, so every outbound
+request goes through one policy (`backend/internal/ssrf`):
+
+- **Public targets only.** http/https only; no user info in the URL; refused:
+  loopback, link-local, private (RFC 1918), CGNAT, multicast, reserved and
+  documentation ranges, IPv6 equivalents, IPv4-mapped/NAT64/6to4 forms, cloud
+  metadata addresses, `localhost`, single-label names (service names such as
+  `moses-backend`) and cluster/internal suffixes (`.svc`, `.cluster.local`,
+  `.internal`, `.local`, ...). Numeric host tricks (`2130706433`, `0x7f.1`) are
+  refused. A deny list of non-HTTP service ports (databases, caches, mail, SSH,
+  Kubernetes/etcd/kubelet, Docker) applies.
+- **Checked at save time and at connect time.** On save the name is also
+  resolved and refused when any answer is non-public. At request time the
+  resolved address is validated and the connection is made to that validated IP
+  (never the name again), so DNS rebinding cannot swap in an internal address;
+  the socket's real peer address is re-checked as well. Every redirect hop is
+  validated; at most 5 hops. Proxy environment variables are ignored.
+- **No data echo.** A check reports status code, latency and a fixed error
+  class (`timeout`, `dns lookup failed`, `connection refused`, `tls error`,
+  `target address not allowed`, ...), never the response body, URL or address.
+  Response bodies are read up to 1 MiB only to evaluate the optional body regex.
+- **Secrets stay secret.** Request-header values and webhook URLs/headers are
+  never returned by the API (names are returned with a masked value; send the
+  mask back to keep the stored value). Delivery details no longer contain
+  webhook URLs. Private-endpoint passwords are AES-256-GCM encrypted at rest and
+  write-only; the issuer must be `https`.
+- **Rate and size limits.** Interval floor 30 s, at most 100 monitors
+  (`SENTINEL_MAX_ENDPOINTS`), 16 concurrent probes, at most 2 concurrent probes
+  per target host, manual "check now" at most every 10 s per monitor, header
+  count/size limits, request bodies capped at 1 MiB.
+- **Agents cannot create outbound targets.** Creating or changing monitors,
+  credentials and notification designs, and simulating notifications, require a
+  signed-in **person's** session; calls through the App Tools path (or any
+  header-trust/inter-app call) get `403 agent_forbidden`. `api/openapi.json`
+  publishes read operations only (status, profiles, monitors, check history), and
+  a test fails if anything else is added, because every operation in that file
+  becomes an agent tool.
+- Browser hardening from the default templates: deny-by-default CORS, a
+  cross-site (`Sec-Fetch-Site`) guard on unsafe methods, nginx default content
+  policy (report-only; `MOSES_CSP_MODE=enforce` to enforce; `frame-ancestors`
+  always enforced from `MOSES_EMBEDDING_*`), no third-party requests, pods run
+  non-root with a read-only root filesystem and no service-account token.
+
+### Configuration (operator, chart `globalEnv`)
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `SENTINEL_ALLOWED_INTERNAL_HOSTS` | empty | Comma-separated **exact** hostnames an admin allows to resolve to private ranges (e.g. one tenant app Service). Loopback, link-local, metadata and reserved ranges stay refused. Not settable by app users. |
+| `SENTINEL_WRITE_ROLE` | empty | App role required to change monitors/credentials/designs (e.g. `oidc-admin`); empty = any signed-in tenant member. |
+| `SENTINEL_MAX_ENDPOINTS` | 100 | Cap on monitors. |
+| `SENTINEL_CRED_KEY` | platform-generated | AES-256-GCM key for private-endpoint passwords. |
+| `DB_PASSWORD` | required | From the platform's precreated PostgreSQL Secret (no default). |
+
+### Upgrading to 1.1.0 (behaviour changes, complete list)
+
+1. **Writes need the `oidc-admin` role.** Every state-changing route fails
+   closed (a test enumerates the router's registered routes and requires a
+   decision for each): profiles (create, rename, delete, **select**: selection
+   is tenant-shared and drives everyone's traffic light), monitors, credentials,
+   notification designs and their simulation, platform-action create/update/
+   delete/simulate, marking in-app notifications read (the feed is tenant-
+   shared) and "check now". Only a template-demo note list and the template
+   preview stay open. Approving actions needs the admin role AND a person.
+   The signed-in person needs the app role in
+   `SENTINEL_WRITE_ROLE` (default `oidc-admin`, declared in
+   `moses-app.config.json` `access.roles`). Everyone who can open the app can
+   still read. A tenant admin grants the role in Moses (app access settings,
+   Roles); the UI says so. Setting `SENTINEL_WRITE_ROLE` to an explicitly empty
+   value reopens writes to every tenant member (not recommended).
+2. **Agents get 403 on every write route** (`agent_forbidden`), whatever roles
+   they were granted; `api/openapi.json` lists read operations only.
+3. **Internal targets report DOWN** (`target address not allowed`): `localhost`,
+   `*.svc`, `*.cluster.local`, private/link-local/metadata addresses. Use the
+   public URL, or an operator lists exact hosts in `SENTINEL_ALLOWED_INTERNAL_HOSTS`.
+4. **Redirects**: a monitor or webhook that carries request headers or a
+   token never follows a redirect to another scheme, host or port, and no
+   redirect goes from https to http; the redirect is the result (DOWN
+   `redirect not followed`, status 3xx). Header-less requests follow up to 5
+   validated hops.
+5. **Secrets are bound to their destination.** Changing a monitor's or webhook's
+   scheme, host or port clears its stored request headers (and a private
+   monitor's sign-in credentials) unless you send new values in the same
+   request; the response carries a `notice` and the UI shows it. A path change
+   on the same host keeps them.
+6. **Header values and webhook URLs are never shown**: names are listed with a
+   mask, webhook URLs are reduced to `scheme://host/********`; send the mask back
+   to keep the stored value. Delivery details no longer contain webhook URLs.
+7. **Encrypted at rest**: request-header values, webhook and mail-provider URLs
+   and webhook headers are AES-256-GCM sealed (random nonce per value, key
+   `SENTINEL_CRED_KEY`). Existing plaintext rows are sealed at startup
+   (idempotent). Without the key the API refuses to store new secrets
+   (`503 encryption_unavailable`); it never stores plaintext.
+8. **Intervals** below 30 s are run at 30 s and rejected by the API; at most 100
+   monitors (`SENTINEL_MAX_ENDPOINTS`); "check now" at most every 10 s.
+9. **`DB_PASSWORD` has no default any more**: the backend refuses to start
+   without it (the chart injects it from the platform's PostgreSQL Secret).
+10. **Private-endpoint issuers must be `https`** and public.
+11. **Sessions**: the session cookie is now encrypted (users sign in once more
+    after the upgrade) and the sign-in request carries a `nonce` that the ID
+    token must echo. The cookie name follows `MOSES_OIDC_COOKIE_NAMESPACE`.
+12. **Notifications now fire** on outage transitions (see "When notifications
+    fire"); before 1.1.0 only "simulate" delivered anything.
+13. Check history written by older versions may contain raw error texts; new
+    checks store only fixed classes. Request bodies are capped at 1 MiB.
+
+## Compatibility
+
+- Platform contract: the chart consumes `env.*` / `globalEnv.*`, the platform's
+  precreated PostgreSQL Secret (`postgresql.auth.existingSecret`) and the
+  `secrets.secretNames` Secrets (including the OIDC values and
+  `MOSES_OIDC_COOKIE_SECRET`); it creates no Secrets and emits no `MOSES_OIDC_*`
+  env (an explicit env entry would shadow the platform's Secret). The session
+  cookie name uses `MOSES_OIDC_COOKIE_NAMESPACE` when the platform provides it.
+- Frontend assets and API calls are built from the app's base path; there are no
+  third-party requests (system font stack). The nginx image listens as uid 101
+  with `/tmp` as the only writable path.
+- Toolchain: Go 1.27.4, Node 26, nginx 1.30.8 / alpine 3.24, React 19.3, Vite 8,
+  TypeScript 7 (same pins as the default templates). Dependencies are kept
+  current by `renovate.json`.
+
+## Known limitations
+
+- **In-namespace header forging.** Identity headers (`X-Moses-User-ID`, ...) are
+  only trusted with the platform's gateway secret, which the app verifies in
+  constant time; a pod that can read that Secret, or an unprotected path, is not
+  covered. Data is scoped by the deploy-pinned tenant id, never by a header.
+- **Internal monitoring is off by default** (see the operator allow-list above).
+  A tenant cannot monitor its own app's cluster Service without an admin.
+- Writers need `SENTINEL_WRITE_ROLE` (default `oidc-admin`); any holder of that
+  role may add any public monitor or webhook and may edit any monitor (no
+  per-creator ownership).
+- The vendored `oidcauth` has the template's nonce check and AES-GCM session
+  cookie, but not its roles-snapshot refresh (`rolesStale`) nor
+  `MOSES_OIDC_SESSION_MAX_AGE_SECONDS`: the app refreshes at access-token
+  expiry and the session is capped at 8 h. A role revocation therefore takes
+  effect at the next access-token refresh (minutes), not within ~2 minutes. The
+  app's per-state handshake cookies and silent refresh are kept.
+- No egress NetworkPolicy ships in the chart (the default templates ship none);
+  default-deny egress is owned by the platform's app-egress control.
+- Failed notification deliveries are shown, not retried.
+- A token response without `expires_in` makes the session refresh on every
+  request (roles are never frozen), at the cost of one refresh grant each time.
+- Per-host probe limiting keys on the hostname, not the resolved address.
+- Unverified in this release: the container images and the Helm chart on a real
+  cluster (only `helm template`/`lint` and Go/JS tests were run).
+- The template's demo routes (`/api/v1/entries`, `/api/v1/admin-area`) are still
+  present and unused by the UI.
+
+---
+
 ## Deploy & develop
 
 Deployment is driven by `moses-app.config.json` (hybrid app: `frontend` +
@@ -398,11 +575,15 @@ Deployment is driven by `moses-app.config.json` (hybrid app: `frontend` +
 triggers build → Helm deploy → `/health` check.
 
 ```bash
-# Backend
+# Backend. Database tests use a real PostgreSQL, each test in its own uniquely named
+# schema (dropped afterwards): TEST_DATABASE_URL if set, else a throwaway
+# `postgres:17-alpine` container via docker, else they skip. TEST_DATABASE_URL is
+# REFUSED (the tests fail with the rule) unless the database name ends in `_test`
+# or starts with `test_` / `sentinel_test`, so a mistyped URL cannot touch a real database.
 cd backend && go vet ./... && go test ./...
 
 # Frontend
-cd frontend && npm install --include=dev && npm run lint && NODE_ENV=test npm test && npm run build
+cd frontend && npm ci && npm run typecheck && npm run lint && NODE_ENV=test npm test && npm run build
 ```
 
 Migrations run automatically at backend startup (`database.Migrate`).

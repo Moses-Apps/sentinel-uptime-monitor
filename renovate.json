@@ -1,0 +1,86 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "Sentinel Uptime Monitor. Managers: npm (frontend), gomod (backend), dockerfile (frontend + backend images). Not enabled on purpose: helm-values (helm/values.yaml image references are placeholders the platform overrides at deploy time) and helmv3 (the chart declares no dependencies).",
+    "Release-age cooldown: 7 days for npm, 3 days for Go modules and images; security fixes bypass it (vulnerabilityAlerts).",
+    "The Go toolchain (go.mod 'go' line + golang image), alpine, node and nginx images are shared with the default app templates; they are surfaced on the Dependency Dashboard and need approval, and the toolchain moves as ONE grouped change."
+  ],
+  "extends": [
+    "config:recommended",
+    ":semanticCommitTypeAll(chore)",
+    ":dependencyDashboard"
+  ],
+  "timezone": "Europe/Berlin",
+  "schedule": ["before 6am on monday"],
+  "labels": ["dependencies"],
+  "enabledManagers": ["npm", "gomod", "dockerfile"],
+  "ignorePaths": ["**/node_modules/**", "**/dist/**"],
+  "minimumReleaseAge": "7 days",
+  "prConcurrentLimit": 5,
+  "rebaseWhen": "conflicted",
+  "postUpdateOptions": ["gomodTidy"],
+  "automerge": false,
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 6am on the first day of the month"]
+  },
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "schedule": ["at any time"],
+    "minimumReleaseAge": null,
+    "labels": ["dependencies", "security"]
+  },
+  "packageRules": [
+    {
+      "description": "npm: move the ^ floor in package.json, not only the lockfile",
+      "matchManagers": ["npm"],
+      "rangeStrategy": "bump"
+    },
+    {
+      "description": "npm minor/patch in one PR",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
+      "groupName": "npm minor/patch",
+      "groupSlug": "npm-minor-patch"
+    },
+    {
+      "description": "npm majors: one PR per dependency (read the migration notes)",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["major"],
+      "groupName": "npm major: {{depName}}",
+      "groupSlug": "npm-major-{{depNameSanitized}}"
+    },
+    {
+      "description": "Go modules and Docker images: 3-day cooldown",
+      "matchManagers": ["gomod", "dockerfile"],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "Go modules minor/patch in one PR",
+      "matchManagers": ["gomod"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "go modules minor/patch",
+      "groupSlug": "gomod-minor-patch"
+    },
+    {
+      "description": "Go toolchain: the go.mod 'go' line and the golang builder image move together, after approval",
+      "matchDatasources": ["golang-version"],
+      "groupName": "go toolchain",
+      "groupSlug": "go-toolchain",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Base images shared with the default templates (golang, alpine, node, nginx): approval on the dashboard; the golang image joins the go toolchain group",
+      "matchManagers": ["dockerfile"],
+      "matchPackageNames": ["golang", "alpine", "node", "nginx"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "golang image joins the toolchain group",
+      "matchManagers": ["dockerfile"],
+      "matchPackageNames": ["golang"],
+      "groupName": "go toolchain",
+      "groupSlug": "go-toolchain"
+    }
+  ]
+}

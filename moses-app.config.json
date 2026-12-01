@@ -1,6 +1,6 @@
 {
   "name": "sentinel-uptime-monitor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "displayName": "Sentinel — Uptime Monitor",
   "description": "OIDC-integrated uptime monitor. Group endpoints into notification profiles; one Overview traffic light aggregates their health (green/yellow/red). React frontend + Go backend + PostgreSQL, fronted by Moses as OIDC relying party.",
   "appType": "hybrid",

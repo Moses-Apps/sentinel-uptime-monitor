@@ -7,10 +7,14 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/moses-platform/fullstack-oidc/internal/cred"
+	"github.com/moses-platform/fullstack-oidc/internal/notify"
+	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 	"github.com/moses-platform/fullstack-oidc/internal/status"
 )
 
@@ -24,7 +28,9 @@ const (
 	maxConcurrentProbes = 16
 	// minInterval is the floor applied to a (mis)configured interval_seconds so
 	// a zero/negative value never busy-loops.
-	minInterval = 5 * time.Second
+	// 30 s keeps one monitor from being used as a request flood and bounds the
+	// fleet's outbound rate; the API enforces the same floor on save.
+	minInterval = 30 * time.Second
 	// tokenSkew is subtracted from a token's expires_in before caching it, so a
 	// token is refreshed slightly early rather than used a beat after it lapses.
 	tokenSkew = 30 * time.Second
@@ -36,10 +42,15 @@ const (
 // restarts: open outages live in the database, so an outage that was open
 // before a restart keeps its original started_at and continues to age.
 type Scheduler struct {
-	db     *sql.DB
-	client *http.Client
-	cipher *cred.Cipher // opens private-endpoint passwords; nil ⇒ no encryption key
-	now    func() time.Time
+	db       *sql.DB
+	client   *http.Client
+	cipher   *cred.Cipher // opens private-endpoint passwords; nil ⇒ no encryption key
+	guard    *ssrf.Guard
+	now      func() time.Time
+	notifier transitionSink // nil = transitions are not notified
+
+	hosts *hostLimiter // per-target-host concurrency cap
+	gate  *checkGate   // manual "check now" rate limit per endpoint
 
 	sem      chan struct{}
 	mu       sync.Mutex
@@ -55,22 +66,20 @@ type Scheduler struct {
 // SENTINEL_CRED_KEY is configured (dev) — private endpoints then report DOWN
 // with a clear "credential encryption unavailable" reason instead of crashing.
 func NewScheduler(db *sql.DB, cipher *cred.Cipher) *Scheduler {
+	return NewSchedulerWithGuard(db, cipher, ssrf.NewFromEnv())
+}
+
+// NewSchedulerWithGuard is NewScheduler with an explicit outbound policy. The
+// client refuses non-public targets at connect time, validates every redirect
+// hop and ignores proxy environment variables (see package ssrf).
+func NewSchedulerWithGuard(db *sql.DB, cipher *cred.Cipher, guard *ssrf.Guard) *Scheduler {
 	return &Scheduler{
-		db:     db,
-		cipher: cipher,
-		client: &http.Client{
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 5 {
-					return http.ErrUseLastResponse
-				}
-				return nil
-			},
-			Transport: &http.Transport{
-				MaxIdleConns:        100,
-				MaxIdleConnsPerHost: 4,
-				IdleConnTimeout:     90 * time.Second,
-			},
-		},
+		db:       db,
+		cipher:   cipher,
+		guard:    guard,
+		client:   guard.Client(),
+		hosts:    newHostLimiter(maxProbesPerHost),
+		gate:     newCheckGate(minManualCheckGap),
 		now:      time.Now,
 		sem:      make(chan struct{}, maxConcurrentProbes),
 		nextDue:  make(map[string]time.Time),
@@ -146,11 +155,20 @@ func (s *Scheduler) dispatchDue(ctx context.Context) {
 			s.mu.Unlock()
 			continue
 		}
+		host := hostOf(es.spec.URL)
+		if !s.hosts.acquire(host) {
+			// Target host is at its concurrency cap: try again next tick.
+			s.mu.Unlock()
+			continue
+		}
 		s.inFlight[es.spec.ID] = true
 		s.nextDue[es.spec.ID] = now.Add(es.interval)
 		s.mu.Unlock()
 
-		go s.runProbe(ctx, es)
+		go func() {
+			defer s.hosts.release(host)
+			s.runProbe(ctx, es)
+		}()
 	}
 }
 
@@ -178,6 +196,12 @@ func (s *Scheduler) runProbe(ctx context.Context, es endpointSpec) {
 	}
 
 	var res Result
+	if es.secretErr != nil {
+		if perr := s.persist(ctx, spec.ID, secretFailure()); perr != nil {
+			log.Printf("engine: persist check for endpoint %s failed: %v", spec.ID, perr)
+		}
+		return
+	}
 	if es.auth != nil {
 		token, err := s.ensureToken(ctx, es.auth)
 		if err != nil {
@@ -191,10 +215,29 @@ func (s *Scheduler) runProbe(ctx context.Context, es endpointSpec) {
 		spec.RequestHeaders = withBearer(spec.RequestHeaders, token)
 	}
 
-	res = probe(ctx, s.client, spec, s.now)
+	res = s.guardedProbe(ctx, spec)
 	if err := s.persist(ctx, spec.ID, res); err != nil {
 		log.Printf("engine: persist check for endpoint %s failed: %v", spec.ID, err)
 	}
+}
+
+// guardedProbe validates the stored URL against the current outbound policy
+// (rows saved before a policy tightening are refused too) and then probes it
+// through the guarded client.
+func (s *Scheduler) guardedProbe(ctx context.Context, spec Spec) Result {
+	if err := s.guard.ValidateURL(spec.URL); err != nil {
+		return Decide(spec, 0, nil, ssrf.ErrBlocked)
+	}
+	return probe(ctx, s.client, spec, s.now)
+}
+
+// hostOf returns the lower-cased host of a URL ("" when unparseable).
+func hostOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
 }
 
 // withBearer returns a copy of headers with an Authorization: Bearer header
@@ -222,14 +265,36 @@ type privateAuth struct {
 // endpointSpec couples a probe Spec with its scheduling interval and, for
 // private endpoints, the credential context needed to authenticate.
 type endpointSpec struct {
-	spec     Spec
-	interval time.Duration
-	auth     *privateAuth // nil for public endpoints
+	spec      Spec
+	interval  time.Duration
+	auth      *privateAuth // nil for public endpoints
+	secretErr error        // stored header secrets could not be opened
+}
+
+// openSpec decrypts the stored request-header values of a spec.
+func (s *Scheduler) openSpec(es *endpointSpec) {
+	opened, err := cred.OpenMap(s.cipher, es.spec.RequestHeaders)
+	if err != nil {
+		es.secretErr = errors.New("credential encryption unavailable")
+		es.spec.RequestHeaders = nil // never use (or leak) sealed values
+		return
+	}
+	es.spec.RequestHeaders = opened
+}
+
+// secretFailure is the DOWN result for an endpoint whose stored header
+// secrets cannot be opened (no key / wrong key).
+func secretFailure() Result {
+	return Result{Status: status.Down, Error: "credential encryption unavailable"}
 }
 
 // ErrEndpointNotFound is returned by CheckNow/loadOne when no endpoint with the
 // requested id exists.
 var ErrEndpointNotFound = errors.New("endpoint not found")
+
+// ErrCheckTooSoon is returned by CheckNow when the endpoint was manually
+// checked less than minManualCheckGap ago.
+var ErrCheckTooSoon = errors.New("manual check too soon")
 
 // specCols is the endpoint+credential projection shared by loadEnabled (many
 // rows) and loadOne (one row). expected_status_codes (INTEGER[]) and
@@ -310,6 +375,7 @@ func (s *Scheduler) loadEnabled(ctx context.Context) ([]endpointSpec, error) {
 		if err != nil {
 			return nil, err
 		}
+		s.openSpec(&es)
 		out = append(out, es)
 	}
 	return out, rows.Err()
@@ -328,6 +394,9 @@ func (s *Scheduler) loadOne(ctx context.Context, endpointID string) (endpointSpe
 	if errors.Is(err, sql.ErrNoRows) {
 		return endpointSpec{}, ErrEndpointNotFound
 	}
+	if err == nil {
+		s.openSpec(&es)
+	}
 	return es, err
 }
 
@@ -338,11 +407,21 @@ func (s *Scheduler) loadOne(ctx context.Context, endpointID string) (endpointSpe
 // as a DOWN check with a non-secret reason, mirroring runProbe. It returns
 // ErrEndpointNotFound when the endpoint does not exist.
 func (s *Scheduler) CheckNow(ctx context.Context, endpointID string) (Result, error) {
+	if !s.gate.allow(endpointID, s.now()) {
+		return Result{}, ErrCheckTooSoon
+	}
 	es, err := s.loadOne(ctx, endpointID)
 	if err != nil {
 		return Result{}, err
 	}
 	spec := es.spec
+	if es.secretErr != nil {
+		res := secretFailure()
+		if perr := s.persist(ctx, spec.ID, res); perr != nil {
+			return Result{}, perr
+		}
+		return res, nil
+	}
 
 	if es.auth != nil {
 		token, terr := s.ensureToken(ctx, es.auth)
@@ -356,7 +435,7 @@ func (s *Scheduler) CheckNow(ctx context.Context, endpointID string) (Result, er
 		spec.RequestHeaders = withBearer(spec.RequestHeaders, token)
 	}
 
-	res := probe(ctx, s.client, spec, s.now)
+	res := s.guardedProbe(ctx, spec)
 	if err := s.persist(ctx, spec.ID, res); err != nil {
 		return Result{}, err
 	}
@@ -376,6 +455,11 @@ type tokenCacheEntry struct {
 func (s *Scheduler) ensureToken(ctx context.Context, a *privateAuth) (string, error) {
 	if a == nil || a.issuer == "" || a.clientID == "" || a.username == "" || len(a.ciphertext) == 0 {
 		return "", errors.New("credentials not configured")
+	}
+	// Same outbound policy as any monitor target, re-checked on every login so
+	// rows predating the policy cannot reach internal addresses.
+	if err := s.guard.ValidateURL(a.issuer); err != nil {
+		return "", ssrf.ErrBlocked
 	}
 	if s.cipher == nil {
 		return "", errors.New("credential encryption unavailable")
@@ -475,26 +559,53 @@ func (s *Scheduler) persist(ctx context.Context, endpointID string, res Result) 
 		return err
 	}
 
+	// A transition is reported only when the statement really opened/closed an
+	// outage (RETURNING yields a row), never for a repeated probe result.
+	var ev *transitionEvent
 	if res.Status == status.Down {
 		// Open a new outage only if none is currently open for this endpoint.
-		if _, err := tx.ExecContext(ctx,
+		var outageID string
+		err := tx.QueryRowContext(ctx,
 			`INSERT INTO outages (endpoint_id, started_at, is_open)
 			 SELECT $1, now(), TRUE
 			  WHERE NOT EXISTS (
-			        SELECT 1 FROM outages WHERE endpoint_id = $1 AND is_open)`,
-			endpointID); err != nil {
+			        SELECT 1 FROM outages WHERE endpoint_id = $1 AND is_open)
+			 ON CONFLICT (endpoint_id) WHERE is_open DO NOTHING
+			 RETURNING id`,
+			endpointID).Scan(&outageID)
+		switch {
+		case err == nil:
+			ev = &transitionEvent{EndpointID: endpointID, OutageID: outageID, Kind: notify.Down}
+		case errors.Is(err, sql.ErrNoRows):
+		default:
 			return err
 		}
 	} else {
 		// Recovery: close the open outage if one exists.
-		if _, err := tx.ExecContext(ctx,
+		var outageID string
+		var secs float64
+		err := tx.QueryRowContext(ctx,
 			`UPDATE outages SET ended_at = now(), is_open = FALSE
-			  WHERE endpoint_id = $1 AND is_open`,
-			endpointID); err != nil {
+			  WHERE endpoint_id = $1 AND is_open
+			 RETURNING id, extract(epoch FROM (now() - started_at))::float8`,
+			endpointID).Scan(&outageID, &secs)
+		switch {
+		case err == nil:
+			ev = &transitionEvent{EndpointID: endpointID, OutageID: outageID, Kind: notify.Up, Duration: time.Duration(secs * float64(time.Second))}
+		case errors.Is(err, sql.ErrNoRows):
+		default:
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// Only after the commit, and never blocking the probe goroutine.
+	if ev != nil && s.notifier != nil {
+		ev.CheckedAt = s.now()
+		s.notifier.Enqueue(*ev)
+	}
+	return nil
 }
 
 // parseIntArray parses a Postgres int-array text literal like "{200,201}".

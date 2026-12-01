@@ -9,7 +9,7 @@ import (
 
 func TestDesignInput_ValidateDefaults(t *testing.T) {
 	in := designInput{Name: "  Alert  "}
-	name, channel, trigger, target, enabled, code := in.validate()
+	name, channel, trigger, target, enabled, code := in.validate(testGuard())
 	if code != "" {
 		t.Fatalf("unexpected error code %q", code)
 	}
@@ -42,7 +42,7 @@ func TestDesignInput_ValidateRejects(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if _, _, _, _, _, code := c.in.validate(); code != c.code {
+			if _, _, _, _, _, code := c.in.validate(testGuard()); code != c.code {
 				t.Errorf("validate code = %q, want %q", code, c.code)
 			}
 		})
@@ -50,20 +50,20 @@ func TestDesignInput_ValidateRejects(t *testing.T) {
 }
 
 func TestDesignInput_PreservesValidTarget(t *testing.T) {
-	in := designInput{Name: "x", Channel: "webhook", Target: json.RawMessage(`{"url":"https://h"}`)}
-	_, _, _, target, _, code := in.validate()
+	in := designInput{Name: "x", Channel: "webhook", Target: json.RawMessage(`{"url":"https://hooks.example.com/x"}`)}
+	_, _, _, target, _, code := in.validate(testGuard())
 	if code != "" {
 		t.Fatalf("unexpected code %q", code)
 	}
 	var parsed map[string]string
-	if err := json.Unmarshal(target, &parsed); err != nil || parsed["url"] != "https://h" {
+	if err := json.Unmarshal(target, &parsed); err != nil || parsed["url"] != "https://hooks.example.com/x" {
 		t.Errorf("target not preserved: %s (%v)", target, err)
 	}
 }
 
 func TestDesignInput_DisabledRespected(t *testing.T) {
 	f := false
-	if _, _, _, _, enabled, _ := (designInput{Name: "x", IsEnabled: &f}).validate(); enabled {
+	if _, _, _, _, enabled, _ := (designInput{Name: "x", IsEnabled: &f}).validate(testGuard()); enabled {
 		t.Errorf("is_enabled=false should be respected")
 	}
 }

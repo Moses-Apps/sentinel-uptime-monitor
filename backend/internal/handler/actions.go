@@ -29,11 +29,12 @@ import (
 type ActionsHandler struct {
 	db         *sql.DB
 	dispatcher *notify.ActionDispatcher
+	sim        *rateLimiter
 }
 
 // NewActionsHandler builds an ActionsHandler.
 func NewActionsHandler(db *sql.DB) *ActionsHandler {
-	return &ActionsHandler{db: db, dispatcher: notify.NewActionDispatcher(db)}
+	return &ActionsHandler{db: db, dispatcher: notify.NewActionDispatcher(db), sim: simulateLimiter()}
 }
 
 // PlatformAction is the wire shape of a platform action.
@@ -70,6 +71,10 @@ func adminOwner(w http.ResponseWriter, r *http.Request) (sub string, ok bool) {
 	id := oidcauth.IdentityFrom(r.Context())
 	if !id.Authenticated || id.Subject == "" {
 		writeError(w, http.StatusUnauthorized, "unauthenticated")
+		return "", false
+	}
+	if id.Source != sourceSession {
+		writeError(w, http.StatusForbidden, "agent_forbidden")
 		return "", false
 	}
 	if !id.HasRole(roleAdmin) {
@@ -183,7 +188,7 @@ func (in actionInput) validate() (name, actionType, trigger string, enabled bool
 // action cannot fire until an admin approves it. Any approval fields a client
 // tries to send are ignored.
 func (h *ActionsHandler) Create(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	profileID := r.PathValue("id")
@@ -240,7 +245,7 @@ func (h *ActionsHandler) Get(w http.ResponseWriter, r *http.Request) {
 // RE-RESETS approval to false: a changed prompt or trigger must be re-approved
 // so an admin can never rubber-stamp one prompt and have a different one fire.
 func (h *ActionsHandler) Update(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	var in actionInput
@@ -278,7 +283,7 @@ func (h *ActionsHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 // Delete removes an action owned (via its profile) by the caller.
 func (h *ActionsHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	res, err := h.db.ExecContext(r.Context(),
@@ -357,7 +362,7 @@ func (h *ActionsHandler) Unapprove(w http.ResponseWriter, r *http.Request) {
 // approved + enabled actions whose trigger matches fire; the dedupe ledger and
 // per-action rate limit are exercised exactly as in production.
 func (h *ActionsHandler) Simulate(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) || !allowSimulate(w, r, h.sim) {
 		return
 	}
 	profileID := r.PathValue("id")

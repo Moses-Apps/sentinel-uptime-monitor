@@ -199,10 +199,10 @@ func TestClassify_HeaderTrustDisabledWithoutSecret(t *testing.T) {
 // not explicitly public is protected.
 func TestClassify_DenyByDefault(t *testing.T) {
 	cfg := Config{
-		BasePath:     "",
-		PublicPaths:  []string{"/api/v1/info"},
-		SpecPath:     "/api/openapi.json",
-		Issuer:       "i", ClientID: "c", ClientSecret: "s",
+		BasePath:    "",
+		PublicPaths: []string{"/api/v1/info"},
+		SpecPath:    "/api/openapi.json",
+		Issuer:      "i", ClientID: "c", ClientSecret: "s",
 		CookieSecret: []byte("0123456789abcdef0123456789abcdef"),
 	}
 	m := New(cfg)

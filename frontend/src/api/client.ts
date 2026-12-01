@@ -25,6 +25,10 @@ export interface MeResponse {
   username: string;
   roles: string[];
   is_app_admin: boolean;
+  /** Whether this person may create/change monitors, credentials and designs. */
+  can_write?: boolean;
+  /** The app role a tenant admin must grant for that. */
+  write_role?: string;
 }
 
 /** Always-public app metadata from GET /api/v1/public-info. */
@@ -94,10 +98,42 @@ export class UnauthenticatedError extends Error {
   }
 }
 
+// A Go nil slice encodes as JSON `null`, not `[]`. Pass every list from an API
+// response through asList at the transport boundary so components can always
+// `.map` it — a crash on null renders a blank page.
+export function asList<T>(list: T[] | null | undefined): T[] {
+  return Array.isArray(list) ? list : [];
+}
+
+// The backend answers refusals with stable machine codes. Say what happened and
+// what to do, instead of printing `API error 400: {"error":"..."}`.
+const API_CODE_MESSAGES: Record<string, string> = {
+  url_target_not_allowed:
+    'This address is not allowed. Sentinel only monitors public internet addresses (no localhost, private networks, cluster-internal names or cloud metadata).',
+  issuer_target_not_allowed:
+    'The sign-in server address is not allowed. Sentinel only contacts public internet addresses.',
+  target_not_allowed:
+    'The notification target is not allowed. Webhooks and mail providers must be public https/http addresses.',
+  issuer_must_be_https: 'The sign-in server must use https because the password is sent to it.',
+  url_must_be_http: 'Enter a full http(s):// address without a user name or password in it.',
+  agent_forbidden: 'This change can only be made by a signed-in person in the app, not by an agent.',
+  role_required: 'Your account lacks the app role required to change monitors. Ask a tenant admin to grant it.',
+  endpoint_limit_reached: 'The monitor limit for this app is reached. Remove a monitor or ask an operator to raise the limit.',
+  check_too_soon: 'That monitor was just checked. Wait about ten seconds and try again.',
+  invalid_headers: 'A request header is not allowed (too many, too long, a reserved name, or invalid characters).',
+  invalid_target: 'The notification target is invalid.',
+  invalid_interval: 'The check interval must be at least 30 seconds.',
+};
+
+export function friendlyApiError(message: string): string {
+  const m = /"error"\s*:\s*"([a-z_]+)"/.exec(message);
+  return (m && API_CODE_MESSAGES[m[1]]) || message;
+}
+
 // Normalize an unknown thrown value to a message.
 export function getErrorMessage(e: unknown): string {
-  if (e instanceof Error) return e.message;
-  if (typeof e === 'string') return e;
+  if (e instanceof Error) return friendlyApiError(e.message);
+  if (typeof e === 'string') return friendlyApiError(e);
   return 'Unexpected error';
 }
 
@@ -198,7 +234,9 @@ export async function getMe(signal?: AbortSignal): Promise<MeResponse | null> {
   });
   if (resp.status === 401) return null;
   if (!resp.ok) return failure(resp);
-  return parseJSON<MeResponse>(resp);
+  const me = await parseJSON<MeResponse>(resp);
+  // Defence in depth: never hand the app a null/missing list (blank-page crash).
+  return { ...me, roles: asList(me.roles) };
 }
 
 /** Fetch public app metadata (never requires a session). */
@@ -206,11 +244,14 @@ export const getPublicInfo = (signal?: AbortSignal) => fetchAPI<PublicInfo>('api
 
 // ---- Overview status -------------------------------------------------------
 
-export const getStatus = (signal?: AbortSignal) => fetchAPI<Status>('api/v1/status', signal);
+export const getStatus = async (signal?: AbortSignal): Promise<Status> => {
+  const st = await fetchAPI<Status>('api/v1/status', signal);
+  return { ...st, profiles: asList(st.profiles).map((p) => ({ ...p, endpoints: asList(p.endpoints) })) };
+};
 
 // ---- Profiles CRUD ---------------------------------------------------------
 
-export const listProfiles = (signal?: AbortSignal) => fetchAPI<Profile[]>('api/v1/profiles', signal);
+export const listProfiles = async (signal?: AbortSignal) => asList(await fetchAPI<Profile[] | null>('api/v1/profiles', signal));
 
 export const getProfile = (id: string, signal?: AbortSignal) =>
   fetchAPI<Profile>(`api/v1/profiles/${encodeURIComponent(id)}`, signal);
@@ -268,6 +309,8 @@ export interface Endpoint {
   is_enabled: boolean;
   created_at: string;
   updated_at: string;
+  /** Set on an update that cleared stored headers/credentials (address moved to another host). */
+  notice?: string;
   /** Present for private endpoints (metadata only, never the secret). */
   credential?: CredentialMeta | null;
 }
@@ -307,8 +350,8 @@ export interface Check {
   error: string | null;
 }
 
-export const listEndpoints = (profileId: string, signal?: AbortSignal) =>
-  fetchAPI<Endpoint[]>(`api/v1/profiles/${eid(profileId)}/endpoints`, signal);
+export const listEndpoints = async (profileId: string, signal?: AbortSignal) =>
+  asList(await fetchAPI<Endpoint[] | null>(`api/v1/profiles/${eid(profileId)}/endpoints`, signal));
 
 export const createEndpoint = (profileId: string, input: EndpointInput) =>
   mutateAPI<Endpoint>(`api/v1/profiles/${eid(profileId)}/endpoints`, 'POST', input);
@@ -327,8 +370,8 @@ export const setEndpointCredential = (id: string, input: CredentialInput) =>
 export const checkEndpointNow = (id: string) =>
   mutateAPI<Check>(`api/v1/endpoints/${eid(id)}/check`, 'POST');
 
-export const listChecks = (endpointId: string, signal?: AbortSignal) =>
-  fetchAPI<Check[]>(`api/v1/endpoints/${eid(endpointId)}/checks`, signal);
+export const listChecks = async (endpointId: string, signal?: AbortSignal) =>
+  asList(await fetchAPI<Check[] | null>(`api/v1/endpoints/${eid(endpointId)}/checks`, signal));
 
 // ---- Notification designs (C1) ---------------------------------------------
 
@@ -365,8 +408,8 @@ export interface RenderedPreview {
   body: string;
 }
 
-export const listNotifications = (profileId: string, signal?: AbortSignal) =>
-  fetchAPI<NotificationDesign[]>(`api/v1/profiles/${eid(profileId)}/notifications`, signal);
+export const listNotifications = async (profileId: string, signal?: AbortSignal) =>
+  asList(await fetchAPI<NotificationDesign[] | null>(`api/v1/profiles/${eid(profileId)}/notifications`, signal));
 
 export const createNotification = (profileId: string, input: NotificationInput) =>
   mutateAPI<NotificationDesign>(`api/v1/profiles/${eid(profileId)}/notifications`, 'POST', input);
@@ -417,8 +460,8 @@ export interface ActionInput {
   is_enabled: boolean;
 }
 
-export const listActions = (profileId: string, signal?: AbortSignal) =>
-  fetchAPI<PlatformAction[]>(`api/v1/profiles/${eid(profileId)}/actions`, signal);
+export const listActions = async (profileId: string, signal?: AbortSignal) =>
+  asList(await fetchAPI<PlatformAction[] | null>(`api/v1/profiles/${eid(profileId)}/actions`, signal));
 
 export const createAction = (profileId: string, input: ActionInput) =>
   mutateAPI<PlatformAction>(`api/v1/profiles/${eid(profileId)}/actions`, 'POST', input);

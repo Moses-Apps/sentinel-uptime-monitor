@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 	"io"
 	"log"
 	"net/http"
@@ -128,7 +129,7 @@ func (h *HTTPInvoker) Invoke(ctx context.Context, in ActionInvocation) InvokeRes
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.url, bytes.NewReader(buf))
 	if err != nil {
-		return InvokeResult{Status: "failed", Detail: "build request: " + err.Error()}
+		return InvokeResult{Status: "failed", Detail: "invalid platform action url"}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if in.ConsentToken != "" {
@@ -139,7 +140,7 @@ func (h *HTTPInvoker) Invoke(ctx context.Context, in ActionInvocation) InvokeRes
 	}
 	resp, err := h.client.Do(req)
 	if err != nil {
-		return InvokeResult{Status: "failed", Detail: "post: " + err.Error()}
+		return InvokeResult{Status: "failed", Detail: "post: " + ssrf.ClassifyError(err)}
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
@@ -164,9 +165,9 @@ func (h *HTTPInvoker) Invoke(ctx context.Context, in ActionInvocation) InvokeRes
 		if ref == "" {
 			ref = parsed.Result.ConversationID
 		}
-		return InvokeResult{Status: "invoked", Ref: ref, Detail: fmt.Sprintf("POST %s → %d", h.url, resp.StatusCode)}
+		return InvokeResult{Status: "invoked", Ref: ref, Detail: fmt.Sprintf("POST → %d", resp.StatusCode)}
 	default:
-		return InvokeResult{Status: "failed", Detail: fmt.Sprintf("POST %s → %d", h.url, resp.StatusCode)}
+		return InvokeResult{Status: "failed", Detail: fmt.Sprintf("POST → %d", resp.StatusCode)}
 	}
 }
 

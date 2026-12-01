@@ -18,7 +18,7 @@ func TestAuthorizeRedirectURL(t *testing.T) {
 	}
 	got := p.authorizeRedirectURL(
 		"https://app.example.com/apps/t/s/auth/callback",
-		"state-123", "challenge-abc", "")
+		"state-123", "challenge-abc", "", "")
 
 	u, err := url.Parse(got)
 	if err != nil {
@@ -49,7 +49,7 @@ func TestAuthorizeRedirectURL_SilentPromptNone(t *testing.T) {
 		cfg:          Config{ClientID: "c"},
 		authorizeURL: "https://kc/auth",
 	}
-	got := p.authorizeRedirectURL("https://app/cb", "s", "ch", "none")
+	got := p.authorizeRedirectURL("https://app/cb", "s", "ch", "", "none")
 	u, _ := url.Parse(got)
 	if u.Query().Get("prompt") != "none" {
 		t.Errorf("silent flow must carry prompt=none, got %q", u.Query().Get("prompt"))
@@ -231,8 +231,8 @@ func TestAuthorizeRedirectURL_UsesExternalHost(t *testing.T) {
 	defer intSrv.Close()
 
 	p := newProvider(Config{
-		Issuer:         extIssuer,         // unreachable from the test process
-		InternalIssuer: intSrv.URL,        // reachable httptest server
+		Issuer:         extIssuer,  // unreachable from the test process
+		InternalIssuer: intSrv.URL, // reachable httptest server
 		ClientID:       "app-client",
 		ClientSecret:   "s",
 	})
@@ -243,7 +243,7 @@ func TestAuthorizeRedirectURL_UsesExternalHost(t *testing.T) {
 		t.Fatalf("discover: %v", err)
 	}
 
-	got := p.authorizeRedirectURL("https://app.example.com/cb", "st", "ch", "")
+	got := p.authorizeRedirectURL("https://app.example.com/cb", "st", "ch", "", "")
 	u, err := url.Parse(got)
 	if err != nil {
 		t.Fatalf("authorize URL not parseable: %v", err)
@@ -278,7 +278,7 @@ func TestVerifyIDToken_UsesExternalIssuer(t *testing.T) {
 	// Sanity: with keys nil, verifyIDToken short-circuits — and proves
 	// it does not accidentally try to validate against the internal
 	// issuer (which would also short-circuit, but for the wrong reason).
-	_, err := p.verifyIDToken(context.Background(), "irrelevant")
+	_, err := p.verifyIDToken(context.Background(), "irrelevant", "")
 	if err == nil {
 		t.Fatalf("verifyIDToken with no keys should error")
 	}

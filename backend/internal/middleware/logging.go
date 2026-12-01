@@ -22,7 +22,7 @@ func Logging(next http.Handler) http.Handler {
 
 		next.ServeHTTP(wrapped, r)
 
-		log.Printf("[%s] %s %s %d %s (request_id=%s)",
+		log.Printf("[%q] %q %q %d %s (request_id=%q)",
 			r.Method,
 			r.URL.Path,
 			r.RemoteAddr,
@@ -31,14 +31,4 @@ func Logging(next http.Handler) http.Handler {
 			requestID,
 		)
 	})
-}
-
-type responseWriter struct {
-	http.ResponseWriter
-	statusCode int
-}
-
-func (rw *responseWriter) WriteHeader(code int) {
-	rw.statusCode = code
-	rw.ResponseWriter.WriteHeader(code)
 }

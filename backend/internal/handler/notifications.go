@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -9,7 +10,9 @@ import (
 	"time"
 
 	"github.com/moses-platform/fullstack-oidc/internal/config"
+	"github.com/moses-platform/fullstack-oidc/internal/cred"
 	"github.com/moses-platform/fullstack-oidc/internal/notify"
+	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 )
 
 // NotificationsHandler serves Lane C: the custom notification designer
@@ -20,11 +23,33 @@ import (
 type NotificationsHandler struct {
 	db         *sql.DB
 	dispatcher *notify.DBDispatcher
+	guard      *ssrf.Guard
+	cipher     *cred.Cipher
+	sim        *rateLimiter
+}
+
+// WithCipher sets the key used to seal webhook secrets at rest.
+func (h *NotificationsHandler) WithCipher(c *cred.Cipher) *NotificationsHandler {
+	h.cipher = c
+	h.dispatcher.WithCipher(c)
+	return h
 }
 
 // NewNotificationsHandler builds a NotificationsHandler.
 func NewNotificationsHandler(db *sql.DB) *NotificationsHandler {
-	return &NotificationsHandler{db: db, dispatcher: notify.NewDBDispatcher(db)}
+	g := ssrf.NewFromEnv()
+	return &NotificationsHandler{db: db, dispatcher: notify.NewDBDispatcherWithGuard(db, g), guard: g, sim: simulateLimiter()}
+}
+
+// MarshalJSON hides webhook secrets (URL path/query, header values); see
+// secrets.go. The stored target is only ever read server-side.
+func (d NotificationDesign) MarshalJSON() ([]byte, error) {
+	type plain NotificationDesign
+	p := plain(d)
+	if len(d.Target) > 0 {
+		p.Target = maskTarget(d.Target)
+	}
+	return json.Marshal(p)
 }
 
 // NotificationDesign is the wire shape of a notification design.
@@ -40,6 +65,8 @@ type NotificationDesign struct {
 	IsEnabled       bool            `json:"is_enabled"`
 	CreatedAt       time.Time       `json:"created_at"`
 	UpdatedAt       time.Time       `json:"updated_at"`
+	// Notice is set on an update that cleared stored secrets.
+	Notice string `json:"notice,omitempty"`
 }
 
 var (
@@ -83,6 +110,7 @@ func (h *NotificationsHandler) List(w http.ResponseWriter, r *http.Request) {
 	out := []NotificationDesign{}
 	for rows.Next() {
 		d, err := scanDesign(rows)
+		d.Target = h.openTarget(d.Target)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "scan_failed")
 			return
@@ -104,7 +132,7 @@ type designInput struct {
 
 // validate normalizes and checks a design input, returning a clean copy or an
 // error code suitable for a 400.
-func (in designInput) validate() (name, channel, trigger string, target []byte, enabled bool, code string) {
+func (in designInput) validate(g *ssrf.Guard) (name, channel, trigger string, target []byte, enabled bool, code string) {
 	name = strings.TrimSpace(in.Name)
 	if name == "" {
 		return "", "", "", nil, false, "name_required"
@@ -127,6 +155,34 @@ func (in designInput) validate() (name, channel, trigger string, target []byte, 
 	if len(target) == 0 || !json.Valid(target) {
 		target = []byte("{}")
 	}
+	if len(target) > 8<<10 {
+		return "", "", "", nil, false, "invalid_target"
+	}
+	if channel == "webhook" || channel == "email" {
+		var t struct {
+			URL         string            `json:"url"`
+			ProviderURL string            `json:"provider_url"`
+			Headers     map[string]string `json:"headers"`
+		}
+		if err := json.Unmarshal(target, &t); err != nil {
+			return "", "", "", nil, false, "invalid_target"
+		}
+		if !validHeaders(t.Headers) {
+			return "", "", "", nil, false, "invalid_target"
+		}
+		dest := t.URL
+		if channel == "email" {
+			dest = t.ProviderURL
+		}
+		if dest != "" {
+			if err := g.ValidateURL(dest); err != nil {
+				if errors.Is(err, ssrf.ErrBlocked) {
+					return "", "", "", nil, false, "target_not_allowed"
+				}
+				return "", "", "", nil, false, "invalid_target"
+			}
+		}
+	}
 	enabled = true
 	if in.IsEnabled != nil {
 		enabled = *in.IsEnabled
@@ -134,9 +190,48 @@ func (in designInput) validate() (name, channel, trigger string, target []byte, 
 	return name, channel, trigger, target, enabled, ""
 }
 
+// openTarget returns d's target with sealed secrets opened for display/merge
+// (the wire shape masks them again). On failure the sealed form is kept.
+func (h *NotificationsHandler) openTarget(raw json.RawMessage) json.RawMessage {
+	if o, err := cred.OpenTarget(h.cipher, raw); err == nil {
+		return o
+	}
+	return raw
+}
+
+// sealTarget encrypts the secret parts of a validated target; no key means
+// no storage of secrets.
+func (h *NotificationsHandler) sealTarget(w http.ResponseWriter, target []byte) ([]byte, bool) {
+	sealed, _, err := cred.SealTarget(h.cipher, target)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "encryption_unavailable")
+		return nil, false
+	}
+	return sealed, true
+}
+
+// validateResolved additionally resolves the destination host and refuses it
+// when any answer is non-public (the request-time dial check stays the
+// authority).
+func (h *NotificationsHandler) validateResolved(ctx context.Context, channel string, target []byte) error {
+	var t struct {
+		URL         string `json:"url"`
+		ProviderURL string `json:"provider_url"`
+	}
+	_ = json.Unmarshal(target, &t)
+	dest := t.URL
+	if channel == "email" {
+		dest = t.ProviderURL
+	}
+	if dest == "" {
+		return nil
+	}
+	return h.guard.ValidateURLResolving(ctx, dest)
+}
+
 // Create inserts a new notification design under the caller's profile.
 func (h *NotificationsHandler) Create(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	profileID := r.PathValue("id")
@@ -148,9 +243,19 @@ func (h *NotificationsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if err := decodeBody(w, r, &in); err != nil {
 		return
 	}
-	name, channel, trigger, target, enabled, code := in.validate()
+	name, channel, trigger, target, enabled, code := in.validate(h.guard)
 	if code != "" {
 		writeError(w, http.StatusBadRequest, code)
+		return
+	}
+	if channel == "webhook" || channel == "email" {
+		if err := h.validateResolved(r.Context(), channel, target); err != nil {
+			writeError(w, http.StatusBadRequest, "target_not_allowed")
+			return
+		}
+	}
+	target, ok := h.sealTarget(w, target)
+	if !ok {
 		return
 	}
 
@@ -166,6 +271,7 @@ func (h *NotificationsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "insert_failed")
 		return
 	}
+	d.Target = h.openTarget(d.Target)
 	writeJSON(w, http.StatusCreated, d)
 }
 
@@ -184,21 +290,46 @@ func (h *NotificationsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "query_failed")
 		return
 	}
+	d.Target = h.openTarget(d.Target)
 	writeJSON(w, http.StatusOK, d)
 }
 
 // Update replaces a design's fields (PUT — the UI sends the full object).
 func (h *NotificationsHandler) Update(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	var in designInput
 	if err := decodeBody(w, r, &in); err != nil {
 		return
 	}
-	name, channel, trigger, target, enabled, code := in.validate()
+	// The API never returns webhook secrets; a masked URL/header value in the
+	// submitted target means "keep the stored one".
+	cleared := false
+	if len(in.Target) > 0 {
+		cur, err := scanDesign(h.db.QueryRowContext(r.Context(), designSelectByID, config.SelfTenantID(), r.PathValue("id")))
+		if err == nil {
+			storedTarget, oerr := cred.OpenTarget(h.cipher, cur.Target)
+			if oerr != nil {
+				writeError(w, http.StatusServiceUnavailable, "encryption_unavailable")
+				return
+			}
+			in.Target, cleared = mergeTarget(in.Target, storedTarget)
+		}
+	}
+	name, channel, trigger, target, enabled, code := in.validate(h.guard)
 	if code != "" {
 		writeError(w, http.StatusBadRequest, code)
+		return
+	}
+	if channel == "webhook" || channel == "email" {
+		if err := h.validateResolved(r.Context(), channel, target); err != nil {
+			writeError(w, http.StatusBadRequest, "target_not_allowed")
+			return
+		}
+	}
+	target, ok := h.sealTarget(w, target)
+	if !ok {
 		return
 	}
 	row := h.db.QueryRowContext(r.Context(),
@@ -221,12 +352,16 @@ func (h *NotificationsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "update_failed")
 		return
 	}
+	d.Target = h.openTarget(d.Target)
+	if cleared {
+		d.Notice = clearedNotice
+	}
 	writeJSON(w, http.StatusOK, d)
 }
 
 // Delete removes a design owned (via its profile) by the caller.
 func (h *NotificationsHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	res, err := h.db.ExecContext(r.Context(),
@@ -318,7 +453,7 @@ type simulateInput struct {
 // enabled designs render and dispatch; the dedupe ledger prevents duplicates
 // when the same outage_id+transition is replayed.
 func (h *NotificationsHandler) Simulate(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) || !allowSimulate(w, r, h.sim) {
 		return
 	}
 	profileID := r.PathValue("id")
@@ -412,7 +547,7 @@ func (h *NotificationsHandler) Feed(w http.ResponseWriter, r *http.Request) {
 
 // MarkRead flips an in-app notification's is_read flag to true.
 func (h *NotificationsHandler) MarkRead(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	res, err := h.db.ExecContext(r.Context(),

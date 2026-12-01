@@ -10,51 +10,24 @@ moses:
     framing: ""           # empty -> appType default (hybrid: moses-only)
     allowedAncestors: []
     reportUri: ""
-  # CHAT-t5d1u.28.8 / .28.20 / .28.21 / .28.22: OIDC relying-party config.
-  #
-  # IMPORTANT — the seven MOSES_OIDC_* values (issuer, internalIssuer,
-  # clientId, clientSecret, audience, protectedPaths, publicPaths) are NOT
-  # chart values. The Moses platform (ticket 28.5 / 28.21-S2) registers a
-  # confidential Keycloak client for the app and delivers those values
-  # exactly one way: a Kubernetes Secret whose name it appends to
-  # `secrets.secretNames` (see the `secrets` block below). The chart
-  # mounts that Secret via `envFrom`, so MOSES_OIDC_ISSUER,
-  # MOSES_OIDC_INTERNAL_ISSUER, MOSES_OIDC_CLIENT_ID, MOSES_OIDC_AUDIENCE,
-  # MOSES_OIDC_CLIENT_SECRET, MOSES_OIDC_PROTECTED_PATHS and
-  # MOSES_OIDC_PUBLIC_PATHS reach the backend container as env vars.
-  #
-  # CHAT-t5d1u.28.21 (C1) / .28.22 (B1): the deployment template MUST NOT
-  # also emit those seven as explicit `env` entries — a Kubernetes explicit
-  # `env` overrides an `envFrom` value, so chart placeholders here would
-  # shadow the real Secret: empty issuer/clientId/etc. silently disable
-  # OIDC, and stale protectedPaths/publicPaths silently ignore the
-  # platform's per-app access.oidc path policy. The vestigial
-  # issuer/internalIssuer/clientId/clientSecret/audience/protectedPaths/
-  # publicPaths placeholder fields are therefore REMOVED from this block
-  # entirely.
-  #
-  # Only cookieSecret remains — it is genuinely chart-provided (NOT in the
-  # platform Secret) and the deployment template renders it into env
-  # (MOSES_OIDC_COOKIE_SECRET). The `oidc` key itself is kept so the
-  # `{{- if ... $.Values.moses.oidc }}` guard in the deployment template
-  # stays truthy and the cookie-secret env is emitted.
+  # OIDC relying-party config is NOT a chart value. The Moses platform
+  # registers a confidential Keycloak client for the app and delivers every
+  # MOSES_OIDC_* value (issuer, internal issuer, client id/secret, audience,
+  # protected/public paths and the session-cookie key MOSES_OIDC_COOKIE_SECRET)
+  # in a Kubernetes Secret whose name it appends to `secrets.secretNames` (see
+  # the `secrets` block below). The deployment template mounts it via
+  # `envFrom` and must not emit any of those keys as explicit `env` entries:
+  # an explicit `env` overrides `envFrom` and would shadow the platform value.
   #
   # Standalone `helm install` without the platform Secret leaves the
-  # MOSES_OIDC_* env vars (including PROTECTED_PATHS / PUBLIC_PATHS) empty;
-  # the vendored oidcauth middleware then runs in pass-through mode (public
-  # routes + the X-Moses-* header path still work, browser requests are NOT
-  # redirected).
-  oidc:
-    # cookieSecret keys the session cookie HMAC. Chart-provided (NOT in
-    # the platform Secret); the platform may inject a per-deploy random
-    # value via --set, empty => the chart's oidc Secret supplies a value
-    # that is stable across `helm upgrade` (see oidc-secret.yaml).
-    cookieSecret: ""
+  # MOSES_OIDC_* env vars empty; the vendored oidcauth middleware then runs in
+  # pass-through mode (public routes + the X-Moses-* header path still work,
+  # browser requests are NOT redirected).
 
 # Platform-injected secrets / config maps.
 #
 # CHAT-t5d1u.28.20 (B2): the Moses platform delivers app secrets — including
-# the OIDC Secret described under moses.oidc above — by creating a Kubernetes
+# the OIDC Secret described in the moses block above — by creating a Kubernetes
 # Secret and appending its name to the indexed list `secrets.secretNames`
 # (provisionPlatformAPISecretIntoValues / provisionAppOIDCIntoValues). The
 # deployment template mounts every entry as an `envFrom: secretRef`, so the
@@ -85,6 +58,13 @@ images:
 
 services:
   - name: frontend
+    podSecurityContext:
+      runAsUser: 101
+      runAsGroup: 101
+      fsGroup: 101
+    securityContext:
+      runAsUser: 101
+      runAsGroup: 101
     image:
       repository: "fullstack-oidc-frontend"
       tag: "latest"
@@ -110,10 +90,13 @@ services:
       pullPolicy: IfNotPresent
     port: 8080
     replicas: 1
+    # Keep in lockstep with moses-app.config.json services.backend.resources
+    # — the platform reads the config; these values apply on standalone
+    # `helm install`.
     resources:
       limits:
-        cpu: "200m"
-        memory: "256Mi"
+        cpu: "500m"
+        memory: "512Mi"
       requests:
         cpu: "100m"
         memory: "128Mi"
@@ -122,6 +105,8 @@ services:
       path: /health
 
 globalEnv:
+  # Shared nginx / Go request-body cap in bytes; change this one value.
+  MOSES_MAX_BODY_BYTES: "1048576"
   # CHAT-pbup: BASE_URL deprecated alias, MOSES_BASE_PATH canonical.
   BASE_URL: ""
   MOSES_BASE_PATH: ""
@@ -129,8 +114,40 @@ globalEnv:
   MOSES_EMBEDDING_FRAMING: ""
   MOSES_EMBEDDING_ALLOWED_ANCESTORS: ""
   MOSES_EMBEDDING_REPORT_URI: ""
+  # Sentinel outbound policy (backend only; empty = defaults). A monitor, a
+  # private-endpoint issuer and a notification webhook may only target PUBLIC
+  # addresses; these are operator knobs, never user input.
+  #   SENTINEL_ALLOWED_INTERNAL_HOSTS  exact hostnames an admin allows to resolve
+  #     privately (e.g. one tenant app Service "app.tenant-ns.svc"). Loopback,
+  #     link-local, metadata and reserved ranges stay refused. Default: none.
+  #   SENTINEL_WRITE_ROLE  app role required to create/change monitors,
+  #     credentials and notification designs. Default oidc-admin (writes fail
+  #     closed); an explicitly EMPTY value lets every signed-in tenant member
+  #     write (not recommended). Agents are always refused.
+  #   SENTINEL_MAX_ENDPOINTS  cap on monitors per deployment (default 100).
+  SENTINEL_ALLOWED_INTERNAL_HOSTS: ""
+  SENTINEL_WRITE_ROLE: "oidc-admin"
+  SENTINEL_MAX_ENDPOINTS: ""
 
 postgresql:
+  automountServiceAccountToken: false
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 70
+    runAsGroup: 70
+    fsGroup: 70
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 70
+    runAsGroup: 70
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: [ALL]
+    seccompProfile:
+      type: RuntimeDefault
+    readOnlyRootFilesystem: true
   enabled: true
   image:
     repository: postgres
@@ -146,15 +163,9 @@ postgresql:
     # finally created the role as a side effect. Aligning here makes the
     # backend connect on attempt 1.
     username: app
-    # 3lvG0ISpDuBuuV9fjNM6klyh is a sentinel the Moses platform's
-    # SanitizeTemplateCredentials replaces with a per-tenant random 24-char
-    # password during template injection (see moses-platform-prep/backend/
-    # internal/services/agent_blueprint_provisioner.go).
-    #
-    # When deploying this chart standalone (without Moses), override via:
-    #   helm install <release> . --set postgresql.auth.password=$(openssl rand -hex 24)
-    # NEVER ship this literal value to production — it is a placeholder.
-    password: 3lvG0ISpDuBuuV9fjNM6klyh
+    # Precreated Secret in the release namespace; Moses supplies this reference.
+    existingSecret: ""
+    passwordKey: "password"
     database: appdb
   resources:
     limits:
@@ -163,3 +174,23 @@ postgresql:
     requests:
       cpu: "100m"
       memory: "128Mi"
+
+# Runtime defaults. Service/sidecar securityContext maps can override these.
+automountServiceAccountToken: false
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
+  seccompProfile:
+    type: RuntimeDefault
+  readOnlyRootFilesystem: true

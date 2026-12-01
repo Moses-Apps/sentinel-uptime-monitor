@@ -122,44 +122,60 @@ func (s *Session) NeedsRefresh(now time.Time) bool {
 // per-app cookie NAME (Config.sessionCookieName / stateCookieName), not by Path.
 func cookiePath(string) string { return "/" }
 
-// encodeSession serializes + HMAC-signs a Session into a cookie value:
+// sessionCookieVersion prefixes the sealed format so a future codec change
+// (and the legacy HMAC cookies of earlier versions) can be told apart cheaply.
+const sessionCookieVersion = "v2"
+
+// sessionAAD separates session cookies from the refresh-token ciphertexts
+// that share the key derivation.
+var sessionAAD = []byte("oidcauth/session/v2")
+
+// encodeSession serializes + AES-256-GCM encrypts a Session into a cookie
+// value:
 //
-//	base64url(payloadJSON) "." base64url(HMAC-SHA256(payloadJSON))
+//	"v2." base64url(nonce || ciphertext)
 //
-// The HMAC (keyed by Config.CookieSecret) makes the cookie tamper-proof
-// — the browser can read neither secrets nor forge a different subject.
+// GCM is an AEAD: the value is confidential (identity, roles and the refresh
+// token are not readable by the browser) and tamper-proof (a different
+// subject cannot be forged). Ported from the fullstack-oidc template; the
+// refresh token additionally keeps its own inner encryption (see
+// encryptToken). Legacy HMAC-signed cookies fail decodeSession and simply
+// trigger one re-login.
 func encodeSession(s *Session, secret []byte) (string, error) {
 	payload, err := json.Marshal(s)
 	if err != nil {
 		return "", err
 	}
-	mac := hmac.New(sha256.New, secret)
-	mac.Write(payload)
-	tag := mac.Sum(nil)
-	return base64.RawURLEncoding.EncodeToString(payload) + "." +
-		base64.RawURLEncoding.EncodeToString(tag), nil
+	aead, err := tokenAEAD(secret)
+	if err != nil {
+		return "", err
+	}
+	nonce := randomBytes(aead.NonceSize())
+	sealed := aead.Seal(nonce, nonce, payload, sessionAAD)
+	return sessionCookieVersion + "." + base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
-// decodeSession verifies the HMAC and decodes the Session. A tampered
-// or wrong-key value fails the constant-time MAC check.
+// decodeSession authenticates + decrypts the Session. A tampered, wrong-key
+// or legacy-format value fails.
 func decodeSession(value string, secret []byte) (*Session, error) {
 	parts := strings.SplitN(value, ".", 2)
-	if len(parts) != 2 {
-		return nil, errors.New("oidcauth: malformed session cookie")
+	if len(parts) != 2 || parts[0] != sessionCookieVersion {
+		return nil, errors.New("oidcauth: unrecognised session cookie format")
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[0])
+	sealed, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return nil, errors.New("oidcauth: session cookie payload not base64url")
+		return nil, errors.New("oidcauth: session cookie not base64url")
 	}
-	gotTag, err := base64.RawURLEncoding.DecodeString(parts[1])
+	aead, err := tokenAEAD(secret)
 	if err != nil {
-		return nil, errors.New("oidcauth: session cookie tag not base64url")
+		return nil, err
 	}
-	mac := hmac.New(sha256.New, secret)
-	mac.Write(payload)
-	wantTag := mac.Sum(nil)
-	if subtle.ConstantTimeCompare(gotTag, wantTag) != 1 {
-		return nil, errors.New("oidcauth: session cookie signature invalid")
+	if len(sealed) < aead.NonceSize() {
+		return nil, errors.New("oidcauth: session cookie too short")
+	}
+	payload, err := aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], sessionAAD)
+	if err != nil {
+		return nil, errors.New("oidcauth: session cookie authentication failed")
 	}
 	var s Session
 	if err := json.Unmarshal(payload, &s); err != nil {
@@ -222,7 +238,8 @@ type handshakeState struct {
 	State        string `json:"state"`
 	CodeVerifier string `json:"cv"`
 	ReturnTo     string `json:"rt"`
-	Prompt       string `json:"p"` // "none" for the silent-SSO attempt
+	Prompt       string `json:"p"`  // "none" for the silent-SSO attempt
+	Nonce        string `json:"nc"` // OIDC nonce sent on the authorization request
 }
 
 // stateCookieNameFor returns the per-state handshake cookie name. Keying the

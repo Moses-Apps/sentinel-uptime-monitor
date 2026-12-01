@@ -359,11 +359,16 @@ func (m *Middleware) startAuth(w http.ResponseWriter, r *http.Request, prompt, r
 		returnTo = m.cfg.BasePath + "/"
 	}
 
+	// The nonce binds the ID token to THIS authorization request (OIDC Core
+	// 3.1.3.7 rule 11): sent to the IdP, sealed in the handshake cookie, and
+	// verified against the token's `nonce` claim at the callback.
+	nonce := randomURLToken(24)
 	hs := &handshakeState{
 		State:        state,
 		CodeVerifier: verifier,
 		ReturnTo:     returnTo,
 		Prompt:       prompt,
+		Nonce:        nonce,
 	}
 	if err := setStateCookie(w, m.cfg, hs); err != nil {
 		http.Error(w, "oidc state error", http.StatusInternalServerError)
@@ -371,7 +376,7 @@ func (m *Middleware) startAuth(w http.ResponseWriter, r *http.Request, prompt, r
 	}
 
 	redirectURI := m.absoluteURL(r, routeCallback)
-	authURL := m.provider.authorizeRedirectURL(redirectURI, state, challenge, prompt)
+	authURL := m.provider.authorizeRedirectURL(redirectURI, state, challenge, nonce, prompt)
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
@@ -441,7 +446,7 @@ func (m *Middleware) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	claims, err := m.provider.verifyIDToken(r.Context(), tok.IDToken)
+	claims, err := m.provider.verifyIDToken(r.Context(), tok.IDToken, hs.Nonce)
 	if err != nil {
 		log.Printf("oidcauth: id_token verification failed: %v", err)
 		http.Error(w, "id token invalid", http.StatusUnauthorized)
@@ -548,6 +553,12 @@ func sessionFromTokens(c *Claims, cfg Config, tok *tokenResponse) *Session {
 	s.Expiry = sessExp.Unix()
 	s.RefreshExpiry = sessExp.Unix()
 	s.RefreshToken = enc
+	if tok.ExpiresIn <= 0 {
+		// No expires_in: the access token's real lifetime is unknown, so it
+		// counts as expired and the next request renews (and re-reads roles)
+		// instead of freezing them until the ID token's own exp (hours).
+		s.AccessExpiry = now.Unix()
+	}
 	return s
 }
 
@@ -569,7 +580,7 @@ func (m *Middleware) refreshSession(ctx context.Context, old *Session) *Session 
 		log.Printf("oidcauth: token refresh failed: %v", err)
 		return nil
 	}
-	claims, err := m.provider.verifyIDToken(ctx, tok.IDToken)
+	claims, err := m.provider.verifyIDToken(ctx, tok.IDToken, "")
 	if err != nil {
 		log.Printf("oidcauth: refreshed id_token verification failed: %v", err)
 		return nil

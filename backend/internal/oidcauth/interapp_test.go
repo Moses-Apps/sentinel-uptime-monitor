@@ -243,7 +243,7 @@ func TestInterAppRolesNeverCarried(t *testing.T) {
 	tok := signRaw(t, map[string]any{
 		"iss": "docs", "aud": "sheets", "moses_user_id": "u1",
 		"tenant_id": "tenant-abc", "iat": now, "exp": now + 60,
-		"roles":          []string{"admin", "superuser"},
+		"roles":           []string{"admin", "superuser"},
 		"resource_access": map[string]any{"sheets": map[string]any{"roles": []string{"admin"}}},
 	}, interAppTestSecret)
 

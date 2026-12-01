@@ -5,11 +5,16 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"time"
+
+	"github.com/moses-platform/fullstack-oidc/internal/cred"
+	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 )
 
 // DBDispatcher is the production Dispatcher. On each transition it loads the
@@ -20,16 +25,45 @@ import (
 type DBDispatcher struct {
 	db      *sql.DB
 	client  *http.Client
+	guard   *ssrf.Guard
+	cipher  *cred.Cipher
 	actions *ActionDispatcher
+}
+
+// WithCipher sets the key used to open sealed webhook secrets.
+func (d *DBDispatcher) WithCipher(c *cred.Cipher) *DBDispatcher { d.cipher = c; return d }
+
+// parseTarget opens and decodes a stored design target.
+func (d *DBDispatcher) parseTarget(raw []byte) (Target, error) {
+	opened, err := cred.OpenTarget(d.cipher, raw)
+	if err != nil {
+		return Target{}, errors.New("credential encryption unavailable")
+	}
+	var t Target
+	if len(opened) > 0 {
+		_ = json.Unmarshal(opened, &t)
+	}
+	return t, nil
 }
 
 // NewDBDispatcher builds a DBDispatcher with a bounded-timeout HTTP client for
 // webhook / email-provider delivery, plus the Lane D action dispatcher that
 // fires admin-approved platform actions on the same transitions.
 func NewDBDispatcher(db *sql.DB) *DBDispatcher {
+	return NewDBDispatcherWithGuard(db, nil)
+}
+
+// NewDBDispatcherWithGuard is NewDBDispatcher with an explicit outbound policy.
+func NewDBDispatcherWithGuard(db *sql.DB, g *ssrf.Guard) *DBDispatcher {
+	if g == nil {
+		g = ssrf.NewFromEnv()
+	}
+	client := g.Client()
+	client.Timeout = 10 * time.Second
 	return &DBDispatcher{
 		db:      db,
-		client:  &http.Client{Timeout: 10 * time.Second},
+		client:  client,
+		guard:   g,
 		actions: NewActionDispatcher(db),
 	}
 }
@@ -64,7 +98,10 @@ type DeliveryResult struct {
 // the per-item summaries. An action-firing error is logged but never masks a
 // notification-delivery error — the two lanes are independent.
 func (d *DBDispatcher) OnTransition(ctx context.Context, t Transition) error {
-	_, derr := d.Dispatch(ctx, t)
+	results, derr := d.Dispatch(ctx, t)
+	if derr == nil {
+		derr = failureSummary(results)
+	}
 	if d.actions != nil {
 		if _, aerr := d.actions.DispatchActions(ctx, t); aerr != nil {
 			log.Printf("notify: action dispatch failed for outage %s: %v", t.OutageID, aerr)
@@ -144,9 +181,12 @@ func (d *DBDispatcher) Dispatch(ctx context.Context, t Transition) ([]DeliveryRe
 		res.Subject = Render(ds.subjectTmpl, vars)
 		res.Body = Render(ds.bodyTmpl, vars)
 
-		var tgt Target
-		if len(ds.targetRaw) > 0 {
-			_ = json.Unmarshal(ds.targetRaw, &tgt)
+		tgt, terr := d.parseTarget(ds.targetRaw)
+		if terr != nil {
+			res.Status, res.Detail = "failed", terr.Error()
+			d.finish(ctx, ds.id, t.OutageID, t.Kind, res.Status, res.Detail)
+			results = append(results, res)
+			continue
 		}
 
 		status, detail := d.deliver(ctx, deliverInput{
@@ -239,28 +279,72 @@ func (d *DBDispatcher) deliver(ctx context.Context, in deliverInput) (string, st
 	}
 }
 
-// post sends a JSON POST and classifies the outcome by status code.
+// maxDeliveryBody caps how much of a webhook response is read (and discarded).
+const maxDeliveryBody = 64 << 10
+
+// post sends a JSON POST and classifies the outcome by status code. The
+// returned detail never contains the URL (webhook URLs routinely embed
+// tokens) nor any text from the remote side, because it is stored in
+// notification_deliveries and shown to users.
 func (d *DBDispatcher) post(ctx context.Context, url string, headers map[string]string, payload any) (string, string) {
+	if err := d.guard.ValidateURL(url); err != nil {
+		if errors.Is(err, ssrf.ErrBlocked) {
+			return "failed", ssrf.ErrBlocked.Error()
+		}
+		return "failed", "invalid target url"
+	}
 	buf, err := json.Marshal(payload)
 	if err != nil {
 		return "failed", "marshal: " + err.Error()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(buf))
 	if err != nil {
-		return "failed", "build request: " + err.Error()
+		return "failed", "invalid target url"
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range headers {
+		if err := validOutboundHeader(k, v); err != nil {
+			return "failed", "invalid header"
+		}
 		req.Header.Set(k, v)
 	}
 	resp, err := d.client.Do(req)
 	if err != nil {
-		return "failed", "post: " + err.Error()
+		return "failed", ssrf.ClassifyError(err)
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDeliveryBody))
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return "delivered", fmt.Sprintf("POST %s → %d", url, resp.StatusCode)
+		return "delivered", fmt.Sprintf("POST → %d", resp.StatusCode)
 	}
-	return "failed", fmt.Sprintf("POST %s → %d", url, resp.StatusCode)
+	return "failed", fmt.Sprintf("POST → %d", resp.StatusCode)
+}
+
+// validOutboundHeader refuses header names/values that would change request
+// framing or smuggle a second header (defence in depth; saved targets are
+// validated too, but rows predating that validation exist).
+func validOutboundHeader(k, v string) error {
+	switch strings.ToLower(k) {
+	case "host", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer", "expect":
+		return fmt.Errorf("forbidden header")
+	}
+	if k == "" || strings.ContainsAny(k, " \t\r\n:") || strings.ContainsAny(v, "\r\n\x00") {
+		return fmt.Errorf("invalid header")
+	}
+	return nil
+}
+
+// failureSummary turns failed deliveries into an error naming the designs and
+// the (already sanitised) detail, so the engine can surface them to people.
+func failureSummary(results []DeliveryResult) error {
+	var parts []string
+	for _, r := range results {
+		if r.Status == "failed" {
+			parts = append(parts, fmt.Sprintf("%q (%s): %s", r.Name, r.Channel, r.Detail))
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s", strings.Join(parts, "; "))
 }

@@ -89,7 +89,7 @@ type profileInput struct {
 
 // Create inserts a new profile in the shared tenant space.
 func (h *ProfilesHandler) Create(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	var in profileInput
@@ -140,7 +140,7 @@ func (h *ProfilesHandler) Get(w http.ResponseWriter, r *http.Request) {
 // Update renames / re-describes / re-colors a profile. Absent fields are left
 // unchanged (a PATCH-like PUT — the UI sends the full object).
 func (h *ProfilesHandler) Update(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	var in profileInput
@@ -178,7 +178,7 @@ func (h *ProfilesHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 // Delete removes a profile (cascading to its endpoints/notifications/actions).
 func (h *ProfilesHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	res, err := h.db.ExecContext(r.Context(),
@@ -198,7 +198,7 @@ func (h *ProfilesHandler) Delete(w http.ResponseWriter, r *http.Request) {
 // Select flips a profile's is_selected flag. The Overview traffic light
 // aggregates the endpoints of the currently-selected profiles.
 func (h *ProfilesHandler) Select(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	var p Profile

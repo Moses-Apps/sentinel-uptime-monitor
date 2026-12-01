@@ -2,6 +2,8 @@ package notify
 
 import (
 	"context"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -56,7 +58,7 @@ func (t Transition) vars(profileName string) Vars {
 	}
 	return Vars{
 		EndpointName:   t.EndpointName,
-		EndpointURL:    t.EndpointURL,
+		EndpointURL:    publicURL(t.EndpointURL),
 		Status:         string(t.Kind),
 		OutageDuration: FormatDuration(t.Duration),
 		ProfileName:    profileName,
@@ -79,3 +81,14 @@ type NopDispatcher struct{}
 
 // OnTransition implements Dispatcher by doing nothing.
 func (NopDispatcher) OnTransition(context.Context, Transition) error { return nil }
+
+// publicURL reduces a monitor URL to scheme://host[:port]/path: the query
+// string (tokens), fragment and userinfo never leave the app in a webhook body,
+// a mail payload or a platform-action prompt. Unparseable input yields "".
+func publicURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
+}

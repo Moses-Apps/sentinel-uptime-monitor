@@ -14,6 +14,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -28,8 +29,14 @@ import (
 	"github.com/moses-platform/fullstack-oidc/internal/engine"
 	"github.com/moses-platform/fullstack-oidc/internal/handler"
 	"github.com/moses-platform/fullstack-oidc/internal/middleware"
+	"github.com/moses-platform/fullstack-oidc/internal/notify"
 	"github.com/moses-platform/fullstack-oidc/internal/oidcauth"
+	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 )
+
+// appVersion is the released app version; TestVersionsAgree keeps it equal to
+// moses-app.config.json, api/openapi.json and helm/Chart.yaml.
+const appVersion = "1.1.0"
 
 func main() {
 	log.Println("Starting Moses fullstack-oidc server...")
@@ -70,6 +77,13 @@ func main() {
 	}
 	log.Println("Database migration complete")
 
+	// Encrypt request headers and webhook secrets written by earlier versions
+	// (idempotent). Without a key nothing is stored in plaintext afterwards:
+	// the API refuses new secrets (503 encryption_unavailable).
+	if err := cred.MigrateStoredSecrets(context.Background(), db, credCipher); err != nil {
+		log.Fatalf("Sealing stored secrets failed: %v", err)
+	}
+
 	// Build the OIDC middleware from the platform-injected env. When
 	// the OIDC vars are absent the middleware degrades to pass-through
 	// (public routes + header-trust still work) — Validate() is logged
@@ -99,22 +113,20 @@ func main() {
 	// in the database, so the engine resumes cleanly across restarts.
 	rootCtx, cancelEngine := context.WithCancel(context.Background())
 	defer cancelEngine()
-	scheduler := engine.NewScheduler(db, credCipher)
+	guard := ssrf.NewFromEnv()
+	scheduler := engine.NewSchedulerWithGuard(db, credCipher, guard)
+	// Outage transitions notify through the same outbound policy and secret
+	// handling as "simulate": off the probe goroutine, bounded, once per
+	// transition (see engine/notifier.go).
+	notifier := engine.NewNotifier(db, notify.NewDBDispatcherWithGuard(db, guard).WithCipher(credCipher))
+	notifier.Start(rootCtx)
+	scheduler.SetNotifier(notifier)
 	scheduler.Start(rootCtx)
 
 	entriesHandler := handler.NewEntriesHandler(db)
 	mux := buildMux(basePath, oidcCfg.Enabled(), entriesHandler, db, credCipher, checkRunner{scheduler})
 
-	// Middleware order (outermost first):
-	//   Logging -> CORS -> MosesHeaders -> OIDCAuth -> mux
-	// OIDCAuth is INSIDE MosesHeaders so the header-trust decision can
-	// see the X-Moses-* headers; it owns /auth/* and gates protected
-	// routes before the mux runs.
-	var h http.Handler = mux
-	h = auth.Handler(h)
-	h = middleware.MosesHeaders(h)
-	h = middleware.CORS(h)
-	h = middleware.Logging(h)
+	h := buildHandler(auth, mux)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -148,6 +160,27 @@ func main() {
 	log.Println("Server exited")
 }
 
+// buildHandler composes the middleware chain around next.
+//
+// Middleware order (outermost first):
+//
+//	Logging -> CORS -> MosesHeaders -> LimitRequestBody -> CSRF -> OIDCAuth -> mux
+//
+// CSRF runs before every OIDC route and session/gateway decision; the
+// authorization-code callback is a GET and needs no exemption. OIDCAuth is
+// INSIDE MosesHeaders so the header-trust decision can see the X-Moses-*
+// headers; it owns /auth/* and gates protected routes before the mux runs.
+func buildHandler(auth *oidcauth.Middleware, next http.Handler) http.Handler {
+	var h http.Handler = next
+	h = auth.Handler(h)
+	h = middleware.RejectCrossSiteCSRF(h)
+	h = middleware.LimitRequestBody(h)
+	h = middleware.MosesHeaders(h)
+	h = middleware.CORS(h)
+	h = middleware.Logging(h)
+	return h
+}
+
 // buildMux wires every route. The OIDCAuth middleware sits in front of
 // this mux and serves the /auth/* handshake routes itself — they are
 // NOT registered here.
@@ -164,6 +197,9 @@ type checkRunner struct{ s *engine.Scheduler }
 
 func (c checkRunner) CheckNow(ctx context.Context, endpointID string) (handler.CheckResult, error) {
 	res, err := c.s.CheckNow(ctx, endpointID)
+	if errors.Is(err, engine.ErrCheckTooSoon) {
+		return handler.CheckResult{}, handler.ErrCheckTooSoon
+	}
 	if err != nil {
 		return handler.CheckResult{}, err
 	}
@@ -176,7 +212,31 @@ func (c checkRunner) CheckNow(ctx context.Context, endpointID string) (handler.C
 }
 
 func buildMux(basePath string, oidcEnabled bool, entriesHandler *handler.EntriesHandler, db *sql.DB, credCipher *cred.Cipher, checker handler.CheckRunner) *http.ServeMux {
-	mux := http.NewServeMux()
+	mux, _ := buildMuxWithRoutes(basePath, oidcEnabled, entriesHandler, db, credCipher, checker)
+	return mux
+}
+
+// handleFuncer is the registration surface shared by *http.ServeMux and
+// routeMux.
+type handleFuncer interface {
+	HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request))
+}
+
+// routeMux records every registered pattern.
+type routeMux struct {
+	*http.ServeMux
+	patterns []string
+}
+
+func (m *routeMux) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
+	m.patterns = append(m.patterns, pattern)
+	m.ServeMux.HandleFunc(pattern, h)
+}
+
+// buildMuxWithRoutes is buildMux that also returns every registered pattern, so
+// a test can require a documented authorization decision for each route.
+func buildMuxWithRoutes(basePath string, oidcEnabled bool, entriesHandler *handler.EntriesHandler, db *sql.DB, credCipher *cred.Cipher, checker handler.CheckRunner) (*http.ServeMux, []string) {
+	mux := &routeMux{ServeMux: http.NewServeMux()}
 
 	// Health — canonical (K8s probe bypasses the ingress) + alias.
 	mux.HandleFunc("/health", handler.Health)
@@ -219,7 +279,7 @@ func buildMux(basePath string, oidcEnabled bool, entriesHandler *handler.Entries
 		mux.HandleFunc(basePath+"/api/", handler.NotFoundJSON)
 	}
 
-	return mux
+	return mux.ServeMux, mux.patterns
 }
 
 // registerSentinelRoutes wires the Sentinel REST surface under MOSES_BASE_PATH.
@@ -228,10 +288,10 @@ func buildMux(basePath string, oidcEnabled bool, entriesHandler *handler.Entries
 // Lanes B/C/D replace in place. Every route requires an authenticated OIDC
 // session (gated by access.oidc.protectedPaths in moses-app.config.json).
 // Method+wildcard patterns use the Go 1.22+ ServeMux router.
-func registerSentinelRoutes(mux *http.ServeMux, basePath string, db *sql.DB, credCipher *cred.Cipher, checker handler.CheckRunner) {
+func registerSentinelRoutes(mux handleFuncer, basePath string, db *sql.DB, credCipher *cred.Cipher, checker handler.CheckRunner) {
 	profiles := handler.NewProfilesHandler(db)
 	statusH := handler.NewStatusHandler(db)
-	endpoints := handler.NewEndpointsHandler(db, checker)
+	endpoints := handler.NewEndpointsHandler(db, checker).WithCipher(credCipher)
 	credentials := handler.NewCredentialsHandler(db, credCipher)
 
 	r := func(pattern string, h http.HandlerFunc) {
@@ -269,7 +329,7 @@ func registerSentinelRoutes(mux *http.ServeMux, basePath string, db *sql.DB, cre
 	r("DELETE /api/v1/endpoints/{id}/credentials", credentials.Delete)
 
 	// Notification designs + delivery (altitude 3) — Lane C.
-	notifications := handler.NewNotificationsHandler(db)
+	notifications := handler.NewNotificationsHandler(db).WithCipher(credCipher)
 	r("GET /api/v1/profiles/{id}/notifications", notifications.List)
 	r("POST /api/v1/profiles/{id}/notifications", notifications.Create)
 	r("POST /api/v1/profiles/{id}/notifications/preview", notifications.Preview)
