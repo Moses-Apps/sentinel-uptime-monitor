@@ -282,12 +282,30 @@ design whose `trigger_on` matches the direction, renders and delivers it. It is
 NOTHING` before delivery, so a flapping endpoint or an at-least-once event
 re-firing the same `outage_id` is **deduped** (reported as `deduped`).
 
-Lane B integrates by calling the `notify.Dispatcher` interface
-(`OnTransition(ctx, Transition)`) after it opens/closes an outage. Until Lane B
-is merged, `notify.NopDispatcher` satisfies the contract (does nothing), and the
-`…/notifications/simulate` endpoint exercises the full render→dispatch→feed path
-against a synthetic transition — pass a fixed `outage_id` twice to observe the
-dedupe.
+**When notifications fire (wired since 1.1.0).** The monitoring engine calls the
+dispatcher on exactly two transitions: **up -> down** (an outage opens) and
+**down -> up** (the open outage closes, with its duration). Repeated failed
+probes, repeated successes and an endpoint that was already down before a
+restart do not notify: the outage lives in PostgreSQL, so a process that boots
+while an endpoint is DOWN opens nothing and sends nothing, and a failure that
+began while the app was down is opened (and notified, once) by the first probe
+after boot. Each profile design whose `trigger_on` matches (`down`, `up`,
+`both`) is delivered once per `(design, outage, transition)`. There is no
+consecutive-failure threshold and no quiet hours: an endpoint's first failed
+probe opens the outage. Platform actions (below) fire on the same transitions.
+
+Delivery runs off the probe loop through a bounded queue (256 events, 4 workers,
+30 s per dispatch), through the same outbound policy as everything else
+(public targets only, no headers across hosts, sealed secrets opened only at
+send time). A full queue drops the event with an in-app notice instead of
+blocking; a failed delivery is recorded (`notification_deliveries.status =
+failed`, sanitised detail) and raised as an in-app notice **"Notification not
+delivered"**. There is **no retry**: the delivery ledger makes a re-delivery of
+the same outage transition a no-op, so a failed webhook is shown, not repeated.
+A flapping endpoint is capped at `SENTINEL_NOTIFY_MAX_PER_HOUR` (default 6)
+notifications per hour; the first skipped one raises one "paused: flapping"
+notice. `POST .../notifications/simulate` still drives the same path with a
+synthetic transition (pass a fixed `outage_id` twice to observe the dedupe).
 
 ### Platform invocation actions (SENT-5, Lane D)
 
@@ -450,9 +468,15 @@ request goes through one policy (`backend/internal/ssrf`):
 
 ### Upgrading to 1.1.0 (behaviour changes, complete list)
 
-1. **Writes need the `oidc-admin` role.** Creating or changing monitors,
-   credentials and notification designs, running "check now" and simulating
-   notifications fail closed: the signed-in person needs the app role in
+1. **Writes need the `oidc-admin` role.** Every state-changing route fails
+   closed (a test enumerates the router's registered routes and requires a
+   decision for each): profiles (create, rename, delete, **select**: selection
+   is tenant-shared and drives everyone's traffic light), monitors, credentials,
+   notification designs and their simulation, platform-action create/update/
+   delete/simulate, marking in-app notifications read (the feed is tenant-
+   shared) and "check now". Only a template-demo note list and the template
+   preview stay open. Approving actions needs the admin role AND a person.
+   The signed-in person needs the app role in
    `SENTINEL_WRITE_ROLE` (default `oidc-admin`, declared in
    `moses-app.config.json` `access.roles`). Everyone who can open the app can
    still read. A tenant admin grants the role in Moses (app access settings,
@@ -489,7 +513,9 @@ request goes through one policy (`backend/internal/ssrf`):
 11. **Sessions**: the session cookie is now encrypted (users sign in once more
     after the upgrade) and the sign-in request carries a `nonce` that the ID
     token must echo. The cookie name follows `MOSES_OIDC_COOKIE_NAMESPACE`.
-12. Check history written by older versions may contain raw error texts; new
+12. **Notifications now fire** on outage transitions (see "When notifications
+    fire"); before 1.1.0 only "simulate" delivered anything.
+13. Check history written by older versions may contain raw error texts; new
     checks store only fixed classes. Request bodies are capped at 1 MiB.
 
 ## Compatibility
@@ -526,8 +552,9 @@ request goes through one policy (`backend/internal/ssrf`):
   app's per-state handshake cookies and silent refresh are kept.
 - No egress NetworkPolicy ships in the chart (the default templates ship none);
   default-deny egress is owned by the platform's app-egress control.
-- Automatic notifications on outage transitions are not wired to the engine in
-  this repository (only "simulate" delivers); this predates 1.1.0.
+- Failed notification deliveries are shown, not retried.
+- A token response without `expires_in` makes the session refresh on every
+  request (roles are never frozen), at the cost of one refresh grant each time.
 - Per-host probe limiting keys on the hostname, not the resolved address.
 - Unverified in this release: the container images and the Helm chart on a real
   cluster (only `helm template`/`lint` and Go/JS tests were run).

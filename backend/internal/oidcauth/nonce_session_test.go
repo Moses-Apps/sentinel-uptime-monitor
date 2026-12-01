@@ -109,3 +109,17 @@ func TestSessionCookie_IsSealedNotReadable(t *testing.T) {
 		t.Fatal("a legacy HMAC cookie must be refused (one re-login)")
 	}
 }
+
+// A token response without expires_in must not freeze the roles for the life
+// of the ID token (hours): the access token counts as already expired, so the
+// next request renews the session through the refresh grant.
+func TestSessionFromTokens_MissingExpiresInIsTreatedAsExpired(t *testing.T) {
+	c := &Claims{Subject: "u", Expiry: time.Now().Add(10 * time.Hour).Unix()}
+	s := sessionFromTokens(c, enabledCfg(), &tokenResponse{RefreshToken: "r", RefreshExpiresIn: 3600})
+	if !s.NeedsRefresh(time.Now()) {
+		t.Fatalf("AccessExpiry = %d (in %v): a missing expires_in must force a refresh now", s.AccessExpiry, time.Until(time.Unix(s.AccessExpiry, 0)))
+	}
+	if !s.Valid(time.Now()) {
+		t.Fatal("the session itself stays valid until the refresh decides")
+	}
+}

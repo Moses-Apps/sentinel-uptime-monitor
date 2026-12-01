@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/moses-platform/fullstack-oidc/internal/cred"
+	"github.com/moses-platform/fullstack-oidc/internal/notify"
 	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 	"github.com/moses-platform/fullstack-oidc/internal/status"
 )
@@ -41,11 +42,12 @@ const (
 // restarts: open outages live in the database, so an outage that was open
 // before a restart keeps its original started_at and continues to age.
 type Scheduler struct {
-	db     *sql.DB
-	client *http.Client
-	cipher *cred.Cipher // opens private-endpoint passwords; nil ⇒ no encryption key
-	guard  *ssrf.Guard
-	now    func() time.Time
+	db       *sql.DB
+	client   *http.Client
+	cipher   *cred.Cipher // opens private-endpoint passwords; nil ⇒ no encryption key
+	guard    *ssrf.Guard
+	now      func() time.Time
+	notifier transitionSink // nil = transitions are not notified
 
 	hosts *hostLimiter // per-target-host concurrency cap
 	gate  *checkGate   // manual "check now" rate limit per endpoint
@@ -557,26 +559,52 @@ func (s *Scheduler) persist(ctx context.Context, endpointID string, res Result) 
 		return err
 	}
 
+	// A transition is reported only when the statement really opened/closed an
+	// outage (RETURNING yields a row), never for a repeated probe result.
+	var ev *transitionEvent
 	if res.Status == status.Down {
 		// Open a new outage only if none is currently open for this endpoint.
-		if _, err := tx.ExecContext(ctx,
+		var outageID string
+		err := tx.QueryRowContext(ctx,
 			`INSERT INTO outages (endpoint_id, started_at, is_open)
 			 SELECT $1, now(), TRUE
 			  WHERE NOT EXISTS (
-			        SELECT 1 FROM outages WHERE endpoint_id = $1 AND is_open)`,
-			endpointID); err != nil {
+			        SELECT 1 FROM outages WHERE endpoint_id = $1 AND is_open)
+			 RETURNING id`,
+			endpointID).Scan(&outageID)
+		switch {
+		case err == nil:
+			ev = &transitionEvent{EndpointID: endpointID, OutageID: outageID, Kind: notify.Down}
+		case errors.Is(err, sql.ErrNoRows):
+		default:
 			return err
 		}
 	} else {
 		// Recovery: close the open outage if one exists.
-		if _, err := tx.ExecContext(ctx,
+		var outageID string
+		var secs float64
+		err := tx.QueryRowContext(ctx,
 			`UPDATE outages SET ended_at = now(), is_open = FALSE
-			  WHERE endpoint_id = $1 AND is_open`,
-			endpointID); err != nil {
+			  WHERE endpoint_id = $1 AND is_open
+			 RETURNING id, extract(epoch FROM (now() - started_at))::float8`,
+			endpointID).Scan(&outageID, &secs)
+		switch {
+		case err == nil:
+			ev = &transitionEvent{EndpointID: endpointID, OutageID: outageID, Kind: notify.Up, Duration: time.Duration(secs * float64(time.Second))}
+		case errors.Is(err, sql.ErrNoRows):
+		default:
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// Only after the commit, and never blocking the probe goroutine.
+	if ev != nil && s.notifier != nil {
+		ev.CheckedAt = s.now()
+		s.notifier.Enqueue(*ev)
+	}
+	return nil
 }
 
 // parseIntArray parses a Postgres int-array text literal like "{200,201}".

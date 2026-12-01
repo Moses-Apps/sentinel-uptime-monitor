@@ -553,6 +553,12 @@ func sessionFromTokens(c *Claims, cfg Config, tok *tokenResponse) *Session {
 	s.Expiry = sessExp.Unix()
 	s.RefreshExpiry = sessExp.Unix()
 	s.RefreshToken = enc
+	if tok.ExpiresIn <= 0 {
+		// No expires_in: the access token's real lifetime is unknown, so it
+		// counts as expired and the next request renews (and re-reads roles)
+		// instead of freezing them until the ID token's own exp (hours).
+		s.AccessExpiry = now.Unix()
+	}
 	return s
 }
 

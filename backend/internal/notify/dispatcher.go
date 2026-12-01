@@ -98,7 +98,10 @@ type DeliveryResult struct {
 // the per-item summaries. An action-firing error is logged but never masks a
 // notification-delivery error — the two lanes are independent.
 func (d *DBDispatcher) OnTransition(ctx context.Context, t Transition) error {
-	_, derr := d.Dispatch(ctx, t)
+	results, derr := d.Dispatch(ctx, t)
+	if derr == nil {
+		derr = failureSummary(results)
+	}
 	if d.actions != nil {
 		if _, aerr := d.actions.DispatchActions(ctx, t); aerr != nil {
 			log.Printf("notify: action dispatch failed for outage %s: %v", t.OutageID, aerr)
@@ -329,4 +332,19 @@ func validOutboundHeader(k, v string) error {
 		return fmt.Errorf("invalid header")
 	}
 	return nil
+}
+
+// failureSummary turns failed deliveries into an error naming the designs and
+// the (already sanitised) detail, so the engine can surface them to people.
+func failureSummary(results []DeliveryResult) error {
+	var parts []string
+	for _, r := range results {
+		if r.Status == "failed" {
+			parts = append(parts, fmt.Sprintf("%q (%s): %s", r.Name, r.Channel, r.Detail))
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s", strings.Join(parts, "; "))
 }

@@ -546,7 +546,7 @@ func (h *NotificationsHandler) Feed(w http.ResponseWriter, r *http.Request) {
 
 // MarkRead flips an in-app notification's is_read flag to true.
 func (h *NotificationsHandler) MarkRead(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	res, err := h.db.ExecContext(r.Context(),
