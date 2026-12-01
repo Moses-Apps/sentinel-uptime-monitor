@@ -127,7 +127,7 @@ export default function EndpointForm({
       method,
       expected_status_codes: codes,
       expected_body_regex: regex.trim() || null,
-      interval_seconds: Math.max(5, interval),
+      interval_seconds: Math.max(30, interval),
       timeout_seconds: Math.max(1, timeout),
       request_headers,
       is_enabled: enabled,
@@ -228,7 +228,7 @@ export default function EndpointForm({
       <div className="field-row">
         <label className="field field-grow">
           <span className="field-label">Interval <span className="field-optional">(seconds)</span></span>
-          <input type="number" min={5} max={86400} value={interval} onChange={(e) => setInterval(Number(e.target.value))} />
+          <input type="number" min={30} max={86400} value={interval} onChange={(e) => setInterval(Number(e.target.value))} />
         </label>
         <label className="field field-grow">
           <span className="field-label">Timeout <span className="field-optional">(seconds)</span></span>

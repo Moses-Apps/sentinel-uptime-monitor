@@ -21,7 +21,7 @@ func boolPtr(b bool) *bool { return &b }
 
 func TestNormalizeEndpointInput(t *testing.T) {
 	t.Run("defaults applied", func(t *testing.T) {
-		v, code, ok := normalizeEndpointInput(endpointInput{Name: "API", URL: "https://example.com"})
+		v, code, ok := normalizeEndpointInput(testGuard(), endpointInput{Name: "API", URL: "https://example.com"})
 		if !ok {
 			t.Fatalf("expected ok, got code %q", code)
 		}
@@ -50,18 +50,18 @@ func TestNormalizeEndpointInput(t *testing.T) {
 		in   endpointInput
 		code string
 	}{
-		{"missing name", endpointInput{URL: "https://x"}, "name_required"},
+		{"missing name", endpointInput{URL: "https://x.example.com"}, "name_required"},
 		{"missing url", endpointInput{Name: "n"}, "url_required"},
 		{"non-http url", endpointInput{Name: "n", URL: "ftp://x"}, "url_must_be_http"},
-		{"bad method", endpointInput{Name: "n", URL: "https://x", Method: "FETCH"}, "invalid_method"},
-		{"bad status code", endpointInput{Name: "n", URL: "https://x", ExpectedStatusCodes: []int{99}}, "invalid_status_code"},
-		{"bad regex", endpointInput{Name: "n", URL: "https://x", ExpectedBodyRegex: "(unclosed"}, "invalid_body_regex"},
-		{"interval too low", endpointInput{Name: "n", URL: "https://x", IntervalSeconds: intPtr(1)}, "invalid_interval"},
-		{"timeout too high", endpointInput{Name: "n", URL: "https://x", TimeoutSeconds: intPtr(999)}, "invalid_timeout"},
+		{"bad method", endpointInput{Name: "n", URL: "https://x.example.com", Method: "FETCH"}, "invalid_method"},
+		{"bad status code", endpointInput{Name: "n", URL: "https://x.example.com", ExpectedStatusCodes: []int{99}}, "invalid_status_code"},
+		{"bad regex", endpointInput{Name: "n", URL: "https://x.example.com", ExpectedBodyRegex: "(unclosed"}, "invalid_body_regex"},
+		{"interval too low", endpointInput{Name: "n", URL: "https://x.example.com", IntervalSeconds: intPtr(1)}, "invalid_interval"},
+		{"timeout too high", endpointInput{Name: "n", URL: "https://x.example.com", TimeoutSeconds: intPtr(999)}, "invalid_timeout"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, code, ok := normalizeEndpointInput(tc.in)
+			_, code, ok := normalizeEndpointInput(testGuard(), tc.in)
 			if ok {
 				t.Fatalf("expected failure, got ok")
 			}
@@ -72,8 +72,8 @@ func TestNormalizeEndpointInput(t *testing.T) {
 	}
 
 	t.Run("valid full input", func(t *testing.T) {
-		v, _, ok := normalizeEndpointInput(endpointInput{
-			Name: "API", URL: "http://svc.local/health", Method: "post",
+		v, _, ok := normalizeEndpointInput(testGuard(), endpointInput{
+			Name: "API", URL: "http://svc.example.com/health", Method: "post",
 			ExpectedStatusCodes: []int{200, 204}, ExpectedBodyRegex: "ok",
 			IntervalSeconds: intPtr(30), TimeoutSeconds: intPtr(5),
 			RequestHeaders: map[string]string{"Authorization": "Bearer x"},
@@ -126,6 +126,7 @@ func authenticatedEndpointRequest(t *testing.T, method, target, endpointID strin
 	return r.WithContext(oidcauth.ContextWithIdentity(r.Context(), oidcauth.Identity{
 		Authenticated: true,
 		Subject:       "user-1",
+		Source:        "session",
 	}))
 }
 

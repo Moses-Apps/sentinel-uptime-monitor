@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 	"github.com/moses-platform/fullstack-oidc/internal/status"
 )
 
@@ -53,7 +54,10 @@ type Result struct {
 // is reported DOWN rather than silently UP.
 func Decide(spec Spec, statusCode int, body []byte, transportErr error) Result {
 	if transportErr != nil {
-		return Result{Status: status.Down, StatusCode: 0, Error: transportErr.Error()}
+		// Classified, never echoed: raw transport errors carry the target URL,
+		// resolved address and port, which would turn a monitor into a
+		// network-topology oracle.
+		return Result{Status: status.Down, StatusCode: 0, Error: ssrf.ClassifyError(transportErr)}
 	}
 	if !containsInt(spec.ExpectedStatusCodes, statusCode) {
 		return Result{

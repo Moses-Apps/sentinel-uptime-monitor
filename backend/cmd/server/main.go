@@ -14,6 +14,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -30,6 +31,10 @@ import (
 	"github.com/moses-platform/fullstack-oidc/internal/middleware"
 	"github.com/moses-platform/fullstack-oidc/internal/oidcauth"
 )
+
+// appVersion is the released app version; TestVersionsAgree keeps it equal to
+// moses-app.config.json, api/openapi.json and helm/Chart.yaml.
+const appVersion = "1.1.0"
 
 func main() {
 	log.Println("Starting Moses fullstack-oidc server...")
@@ -105,16 +110,7 @@ func main() {
 	entriesHandler := handler.NewEntriesHandler(db)
 	mux := buildMux(basePath, oidcCfg.Enabled(), entriesHandler, db, credCipher, checkRunner{scheduler})
 
-	// Middleware order (outermost first):
-	//   Logging -> CORS -> MosesHeaders -> OIDCAuth -> mux
-	// OIDCAuth is INSIDE MosesHeaders so the header-trust decision can
-	// see the X-Moses-* headers; it owns /auth/* and gates protected
-	// routes before the mux runs.
-	var h http.Handler = mux
-	h = auth.Handler(h)
-	h = middleware.MosesHeaders(h)
-	h = middleware.CORS(h)
-	h = middleware.Logging(h)
+	h := buildHandler(auth, mux)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -148,6 +144,27 @@ func main() {
 	log.Println("Server exited")
 }
 
+// buildHandler composes the middleware chain around next.
+//
+// Middleware order (outermost first):
+//
+//	Logging -> CORS -> MosesHeaders -> LimitRequestBody -> CSRF -> OIDCAuth -> mux
+//
+// CSRF runs before every OIDC route and session/gateway decision; the
+// authorization-code callback is a GET and needs no exemption. OIDCAuth is
+// INSIDE MosesHeaders so the header-trust decision can see the X-Moses-*
+// headers; it owns /auth/* and gates protected routes before the mux runs.
+func buildHandler(auth *oidcauth.Middleware, next http.Handler) http.Handler {
+	var h http.Handler = next
+	h = auth.Handler(h)
+	h = middleware.RejectCrossSiteCSRF(h)
+	h = middleware.LimitRequestBody(h)
+	h = middleware.MosesHeaders(h)
+	h = middleware.CORS(h)
+	h = middleware.Logging(h)
+	return h
+}
+
 // buildMux wires every route. The OIDCAuth middleware sits in front of
 // this mux and serves the /auth/* handshake routes itself — they are
 // NOT registered here.
@@ -164,6 +181,9 @@ type checkRunner struct{ s *engine.Scheduler }
 
 func (c checkRunner) CheckNow(ctx context.Context, endpointID string) (handler.CheckResult, error) {
 	res, err := c.s.CheckNow(ctx, endpointID)
+	if errors.Is(err, engine.ErrCheckTooSoon) {
+		return handler.CheckResult{}, handler.ErrCheckTooSoon
+	}
 	if err != nil {
 		return handler.CheckResult{}, err
 	}

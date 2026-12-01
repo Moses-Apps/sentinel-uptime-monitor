@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/moses-platform/fullstack-oidc/internal/config"
 	"github.com/moses-platform/fullstack-oidc/internal/notify"
+	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 )
 
 // NotificationsHandler serves Lane C: the custom notification designer
@@ -20,11 +22,24 @@ import (
 type NotificationsHandler struct {
 	db         *sql.DB
 	dispatcher *notify.DBDispatcher
+	guard      *ssrf.Guard
 }
 
 // NewNotificationsHandler builds a NotificationsHandler.
 func NewNotificationsHandler(db *sql.DB) *NotificationsHandler {
-	return &NotificationsHandler{db: db, dispatcher: notify.NewDBDispatcher(db)}
+	g := ssrf.NewFromEnv()
+	return &NotificationsHandler{db: db, dispatcher: notify.NewDBDispatcherWithGuard(db, g), guard: g}
+}
+
+// MarshalJSON hides webhook secrets (URL path/query, header values); see
+// secrets.go. The stored target is only ever read server-side.
+func (d NotificationDesign) MarshalJSON() ([]byte, error) {
+	type plain NotificationDesign
+	p := plain(d)
+	if len(d.Target) > 0 {
+		p.Target = maskTarget(d.Target)
+	}
+	return json.Marshal(p)
 }
 
 // NotificationDesign is the wire shape of a notification design.
@@ -104,7 +119,7 @@ type designInput struct {
 
 // validate normalizes and checks a design input, returning a clean copy or an
 // error code suitable for a 400.
-func (in designInput) validate() (name, channel, trigger string, target []byte, enabled bool, code string) {
+func (in designInput) validate(g *ssrf.Guard) (name, channel, trigger string, target []byte, enabled bool, code string) {
 	name = strings.TrimSpace(in.Name)
 	if name == "" {
 		return "", "", "", nil, false, "name_required"
@@ -127,6 +142,34 @@ func (in designInput) validate() (name, channel, trigger string, target []byte, 
 	if len(target) == 0 || !json.Valid(target) {
 		target = []byte("{}")
 	}
+	if len(target) > 8<<10 {
+		return "", "", "", nil, false, "invalid_target"
+	}
+	if channel == "webhook" || channel == "email" {
+		var t struct {
+			URL         string            `json:"url"`
+			ProviderURL string            `json:"provider_url"`
+			Headers     map[string]string `json:"headers"`
+		}
+		if err := json.Unmarshal(target, &t); err != nil {
+			return "", "", "", nil, false, "invalid_target"
+		}
+		if !validHeaders(t.Headers) {
+			return "", "", "", nil, false, "invalid_target"
+		}
+		dest := t.URL
+		if channel == "email" {
+			dest = t.ProviderURL
+		}
+		if dest != "" {
+			if err := g.ValidateURL(dest); err != nil {
+				if errors.Is(err, ssrf.ErrBlocked) {
+					return "", "", "", nil, false, "target_not_allowed"
+				}
+				return "", "", "", nil, false, "invalid_target"
+			}
+		}
+	}
 	enabled = true
 	if in.IsEnabled != nil {
 		enabled = *in.IsEnabled
@@ -134,9 +177,28 @@ func (in designInput) validate() (name, channel, trigger string, target []byte, 
 	return name, channel, trigger, target, enabled, ""
 }
 
+// validateResolved additionally resolves the destination host and refuses it
+// when any answer is non-public (the request-time dial check stays the
+// authority).
+func (h *NotificationsHandler) validateResolved(ctx context.Context, channel string, target []byte) error {
+	var t struct {
+		URL         string `json:"url"`
+		ProviderURL string `json:"provider_url"`
+	}
+	_ = json.Unmarshal(target, &t)
+	dest := t.URL
+	if channel == "email" {
+		dest = t.ProviderURL
+	}
+	if dest == "" {
+		return nil
+	}
+	return h.guard.ValidateURLResolving(ctx, dest)
+}
+
 // Create inserts a new notification design under the caller's profile.
 func (h *NotificationsHandler) Create(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	profileID := r.PathValue("id")
@@ -148,10 +210,16 @@ func (h *NotificationsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if err := decodeBody(w, r, &in); err != nil {
 		return
 	}
-	name, channel, trigger, target, enabled, code := in.validate()
+	name, channel, trigger, target, enabled, code := in.validate(h.guard)
 	if code != "" {
 		writeError(w, http.StatusBadRequest, code)
 		return
+	}
+	if channel == "webhook" || channel == "email" {
+		if err := h.validateResolved(r.Context(), channel, target); err != nil {
+			writeError(w, http.StatusBadRequest, "target_not_allowed")
+			return
+		}
 	}
 
 	row := h.db.QueryRowContext(r.Context(),
@@ -189,17 +257,31 @@ func (h *NotificationsHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 // Update replaces a design's fields (PUT — the UI sends the full object).
 func (h *NotificationsHandler) Update(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	var in designInput
 	if err := decodeBody(w, r, &in); err != nil {
 		return
 	}
-	name, channel, trigger, target, enabled, code := in.validate()
+	// The API never returns webhook secrets; a masked URL/header value in the
+	// submitted target means "keep the stored one".
+	if len(in.Target) > 0 {
+		cur, err := scanDesign(h.db.QueryRowContext(r.Context(), designSelectByID, config.SelfTenantID(), r.PathValue("id")))
+		if err == nil {
+			in.Target = mergeTarget(in.Target, cur.Target)
+		}
+	}
+	name, channel, trigger, target, enabled, code := in.validate(h.guard)
 	if code != "" {
 		writeError(w, http.StatusBadRequest, code)
 		return
+	}
+	if channel == "webhook" || channel == "email" {
+		if err := h.validateResolved(r.Context(), channel, target); err != nil {
+			writeError(w, http.StatusBadRequest, "target_not_allowed")
+			return
+		}
 	}
 	row := h.db.QueryRowContext(r.Context(),
 		`UPDATE notification_designs d
@@ -226,7 +308,7 @@ func (h *NotificationsHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 // Delete removes a design owned (via its profile) by the caller.
 func (h *NotificationsHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	res, err := h.db.ExecContext(r.Context(),
@@ -318,7 +400,7 @@ type simulateInput struct {
 // enabled designs render and dispatch; the dedupe ledger prevents duplicates
 // when the same outage_id+transition is replayed.
 func (h *NotificationsHandler) Simulate(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	profileID := r.PathValue("id")

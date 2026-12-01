@@ -217,7 +217,7 @@ encode. Errors use a stable `{"error": "<code>"}` envelope; 501 stubs add
 | `GET`/`PUT`/`DELETE` | `/api/v1/endpoints/{id}` | Fetch / update / delete one endpoint. |
 | `GET` | `/api/v1/endpoints/{id}/checks` | The endpoint's check series (newest first). |
 | `GET` | `/api/v1/endpoints/{id}/credentials` | Credential metadata (secret never returned). |
-| `PUT` | `/api/v1/endpoints/{id}/credentials` | Set/rotate Keycloak credentials (write-only password); promotes to `private`. |
+| `PUT` | `/api/v1/endpoints/{id}/credentials` | Set/rotate Keycloak credentials (write-only password; issuer must be https and public); promotes to `private`. |
 | `DELETE` | `/api/v1/endpoints/{id}/credentials` | Remove credentials; reverts to `public`. |
 
 See *Private-endpoint probing (Keycloak login)* above for the auth flow and its
@@ -391,6 +391,114 @@ blocks downstream UI inherits:
 
 ---
 
+## Security (1.1.0)
+
+Sentinel makes outbound requests to addresses a **user** configures (monitors,
+the Keycloak issuer of a private monitor, notification webhooks). From inside
+the cluster that is a server-side request forgery surface, so every outbound
+request goes through one policy (`backend/internal/ssrf`):
+
+- **Public targets only.** http/https only; no user info in the URL; refused:
+  loopback, link-local, private (RFC 1918), CGNAT, multicast, reserved and
+  documentation ranges, IPv6 equivalents, IPv4-mapped/NAT64/6to4 forms, cloud
+  metadata addresses, `localhost`, single-label names (service names such as
+  `moses-backend`) and cluster/internal suffixes (`.svc`, `.cluster.local`,
+  `.internal`, `.local`, ...). Numeric host tricks (`2130706433`, `0x7f.1`) are
+  refused. A deny list of non-HTTP service ports (databases, caches, mail, SSH,
+  Kubernetes/etcd/kubelet, Docker) applies.
+- **Checked at save time and at connect time.** On save the name is also
+  resolved and refused when any answer is non-public. At request time the
+  resolved address is validated and the connection is made to that validated IP
+  (never the name again), so DNS rebinding cannot swap in an internal address;
+  the socket's real peer address is re-checked as well. Every redirect hop is
+  validated; at most 5 hops. Proxy environment variables are ignored.
+- **No data echo.** A check reports status code, latency and a fixed error
+  class (`timeout`, `dns lookup failed`, `connection refused`, `tls error`,
+  `target address not allowed`, ...), never the response body, URL or address.
+  Response bodies are read up to 1 MiB only to evaluate the optional body regex.
+- **Secrets stay secret.** Request-header values and webhook URLs/headers are
+  never returned by the API (names are returned with a masked value; send the
+  mask back to keep the stored value). Delivery details no longer contain
+  webhook URLs. Private-endpoint passwords are AES-256-GCM encrypted at rest and
+  write-only; the issuer must be `https`.
+- **Rate and size limits.** Interval floor 30 s, at most 100 monitors
+  (`SENTINEL_MAX_ENDPOINTS`), 16 concurrent probes, at most 2 concurrent probes
+  per target host, manual "check now" at most every 10 s per monitor, header
+  count/size limits, request bodies capped at 1 MiB.
+- **Agents cannot create outbound targets.** Creating or changing monitors,
+  credentials and notification designs, and simulating notifications, require a
+  signed-in **person's** session; calls through the App Tools path (or any
+  header-trust/inter-app call) get `403 agent_forbidden`. `api/openapi.json`
+  publishes read operations only (status, profiles, monitors, check history), and
+  a test fails if anything else is added, because every operation in that file
+  becomes an agent tool.
+- Browser hardening from the default templates: deny-by-default CORS, a
+  cross-site (`Sec-Fetch-Site`) guard on unsafe methods, nginx default content
+  policy (report-only; `MOSES_CSP_MODE=enforce` to enforce; `frame-ancestors`
+  always enforced from `MOSES_EMBEDDING_*`), no third-party requests, pods run
+  non-root with a read-only root filesystem and no service-account token.
+
+### Configuration (operator, chart `globalEnv`)
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `SENTINEL_ALLOWED_INTERNAL_HOSTS` | empty | Comma-separated **exact** hostnames an admin allows to resolve to private ranges (e.g. one tenant app Service). Loopback, link-local, metadata and reserved ranges stay refused. Not settable by app users. |
+| `SENTINEL_WRITE_ROLE` | empty | App role required to change monitors/credentials/designs (e.g. `oidc-admin`); empty = any signed-in tenant member. |
+| `SENTINEL_MAX_ENDPOINTS` | 100 | Cap on monitors. |
+| `SENTINEL_CRED_KEY` | platform-generated | AES-256-GCM key for private-endpoint passwords. |
+| `DB_PASSWORD` | required | From the platform's precreated PostgreSQL Secret (no default). |
+
+### Upgrading to 1.1.0 (behaviour changes)
+
+- Existing monitors that point at internal addresses (`localhost`, `*.svc`,
+  `10.x`, ...) now report DOWN with `target address not allowed`. Monitor them
+  through their public URL, or have an operator list the exact host in
+  `SENTINEL_ALLOWED_INTERNAL_HOSTS`.
+- Intervals below 30 s are run at 30 s; the API rejects values below 30.
+- Private-endpoint issuers must use `https`. Stored `http` issuers are still
+  contacted if public, but should be changed.
+- Existing check history may still contain raw error texts written by older
+  versions; new checks store only the fixed classes above.
+- Request-header values are no longer shown in the UI after saving. Re-enter a
+  value to replace it; leave the mask to keep it.
+
+## Compatibility
+
+- Platform contract: the chart consumes `env.*` / `globalEnv.*`, the platform's
+  precreated PostgreSQL Secret (`postgresql.auth.existingSecret`) and the
+  `secrets.secretNames` Secrets (including the OIDC values and
+  `MOSES_OIDC_COOKIE_SECRET`); it creates no Secrets and emits no `MOSES_OIDC_*`
+  env (an explicit env entry would shadow the platform's Secret). The session
+  cookie name uses `MOSES_OIDC_COOKIE_NAMESPACE` when the platform provides it.
+- Frontend assets and API calls are built from the app's base path; there are no
+  third-party requests (system font stack). The nginx image listens as uid 101
+  with `/tmp` as the only writable path.
+- Toolchain: Go 1.27.4, Node 26, nginx 1.30.8 / alpine 3.24, React 19.3, Vite 8,
+  TypeScript 7 (same pins as the default templates). Dependencies are kept
+  current by `renovate.json`.
+
+## Known limitations
+
+- **In-namespace header forging.** Identity headers (`X-Moses-User-ID`, ...) are
+  only trusted with the platform's gateway secret, which the app verifies in
+  constant time; a pod that can read that Secret, or an unprotected path, is not
+  covered. Data is scoped by the deploy-pinned tenant id, never by a header.
+- **Internal monitoring is off by default** (see the operator allow-list above).
+  A tenant cannot monitor its own app's cluster Service without an admin.
+- **No outbound allow-list per tenant user**: any signed-in tenant member may
+  add public monitors and webhooks unless `SENTINEL_WRITE_ROLE` is set.
+- Request headers and webhook URLs are stored in the database as entered (only
+  the Keycloak password is encrypted at rest).
+- The vendored `oidcauth` has not been re-synced with the default template (its
+  nonce check, encrypted session cookie and role refresh); the app-specific
+  silent-refresh and per-state handshake cookie fixes are kept.
+- Unverified in this release: the container images and the Helm chart on a real
+  cluster (only `helm template`/`lint` and Go/JS tests were run).
+- The template's demo routes (`/api/v1/entries`, `/api/v1/admin-area`) are still
+  present and unused by the UI.
+
+---
+
 ## Deploy & develop
 
 Deployment is driven by `moses-app.config.json` (hybrid app: `frontend` +
@@ -402,7 +510,7 @@ triggers build → Helm deploy → `/health` check.
 cd backend && go vet ./... && go test ./...
 
 # Frontend
-cd frontend && npm install --include=dev && npm run lint && NODE_ENV=test npm test && npm run build
+cd frontend && npm ci && npm run typecheck && npm run lint && NODE_ENV=test npm test && npm run build
 ```
 
 Migrations run automatically at backend startup (`database.Migrate`).

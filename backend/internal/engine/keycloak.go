@@ -44,6 +44,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 )
 
 // kcConfig is the non-secret half of a private endpoint's credentials.
@@ -147,7 +149,7 @@ func passwordGrant(ctx context.Context, client *http.Client, tokenEndpoint strin
 	}
 	resp, body, err := postForm(ctx, client, tokenEndpoint, form)
 	if err != nil {
-		return "", 0, fmt.Errorf("keycloak token request failed: %v", err)
+		return "", 0, fmt.Errorf("keycloak token request failed: %s", ssrf.ClassifyError(err))
 	}
 
 	if resp.StatusCode == http.StatusOK {
@@ -180,6 +182,28 @@ func isGrantDisabled(te tokenError) bool {
 // safeAuthReason renders a non-secret, human-readable reason from a Keycloak
 // error envelope. It never contains credentials.
 func safeAuthReason(te tokenError) string {
+	return truncateReason(rawAuthReason(te))
+}
+
+// maxReasonLen bounds how much remote-controlled text a failed login can put
+// into check history (the issuer is user-configured, so its text is untrusted).
+const maxReasonLen = 160
+
+func truncateReason(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r < ' ' || r == 0x7f {
+			r = ' '
+		}
+		b.WriteRune(r)
+		if b.Len() >= maxReasonLen {
+			return b.String() + "..."
+		}
+	}
+	return b.String()
+}
+
+func rawAuthReason(te tokenError) string {
 	switch {
 	case te.Error != "" && te.ErrorDescription != "":
 		return te.Error + ": " + te.ErrorDescription
@@ -244,7 +268,7 @@ func formLogin(ctx context.Context, base *http.Client, cfg kcConfig, authEndpoin
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", 0, fmt.Errorf("authorization request failed: %v", err)
+		return "", 0, fmt.Errorf("authorization request failed: %s", ssrf.ClassifyError(err))
 	}
 	page, _ := io.ReadAll(io.LimitReader(resp.Body, maxAuthBody))
 	resp.Body.Close()
@@ -258,7 +282,7 @@ func formLogin(ctx context.Context, base *http.Client, cfg kcConfig, authEndpoin
 	login := url.Values{"username": {cfg.Username}, "password": {password}}
 	resp2, _, err := postForm(ctx, client, action, login)
 	if err != nil {
-		return "", 0, fmt.Errorf("login form submission failed: %v", err)
+		return "", 0, fmt.Errorf("login form submission failed: %s", ssrf.ClassifyError(err))
 	}
 	if loc := resp2.Header.Get("Location"); loc != "" {
 		if u, perr := url.Parse(loc); perr == nil && u.Query().Get("code") != "" {
@@ -277,7 +301,7 @@ func formLogin(ctx context.Context, base *http.Client, cfg kcConfig, authEndpoin
 	}
 	resp3, body, err := postForm(ctx, client, tokenEndpoint, exch)
 	if err != nil {
-		return "", 0, fmt.Errorf("code exchange failed: %v", err)
+		return "", 0, fmt.Errorf("code exchange failed: %s", ssrf.ClassifyError(err))
 	}
 	if resp3.StatusCode != http.StatusOK {
 		return "", 0, fmt.Errorf("code exchange rejected: %s", safeAuthReason(parseTokenError(body)))

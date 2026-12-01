@@ -9,6 +9,7 @@ import (
 
 	"github.com/moses-platform/fullstack-oidc/internal/config"
 	"github.com/moses-platform/fullstack-oidc/internal/cred"
+	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 )
 
 // CredentialsHandler manages a PRIVATE endpoint's Keycloak credentials at
@@ -23,12 +24,13 @@ import (
 type CredentialsHandler struct {
 	db     *sql.DB
 	cipher *cred.Cipher // nil ⇒ no encryption key configured (writes refused)
+	guard  *ssrf.Guard
 }
 
 // NewCredentialsHandler builds a CredentialsHandler. cipher may be nil in dev
 // (no SENTINEL_CRED_KEY) — in that case credential writes return 503.
 func NewCredentialsHandler(db *sql.DB, cipher *cred.Cipher) *CredentialsHandler {
-	return &CredentialsHandler{db: db, cipher: cipher}
+	return &CredentialsHandler{db: db, cipher: cipher, guard: ssrf.NewFromEnv()}
 }
 
 // CredentialView is the metadata-only wire shape. It deliberately has NO field
@@ -59,14 +61,22 @@ type normalizedCredential struct {
 
 // normalizeCredentialInput validates a set/rotate body. All four fields are
 // required — a rotation re-supplies the full credential, never a partial one.
-func normalizeCredentialInput(in credentialInput) (normalizedCredential, string, bool) {
+func normalizeCredentialInput(g *ssrf.Guard, in credentialInput) (normalizedCredential, string, bool) {
 	var v normalizedCredential
 	v.issuer = strings.TrimSpace(in.KeycloakIssuer)
 	if v.issuer == "" {
 		return v, "issuer_required", false
 	}
-	if !strings.HasPrefix(v.issuer, "http://") && !strings.HasPrefix(v.issuer, "https://") {
+	// The password is POSTed to this URL: https only, and the same outbound
+	// policy as any monitor target (no internal addresses or cluster names).
+	if err := g.ValidateURL(v.issuer); err != nil {
+		if errors.Is(err, ssrf.ErrBlocked) {
+			return v, "issuer_target_not_allowed", false
+		}
 		return v, "issuer_must_be_http", false
+	}
+	if !strings.HasPrefix(strings.ToLower(v.issuer), "https://") {
+		return v, "issuer_must_be_https", false
 	}
 	v.clientID = strings.TrimSpace(in.KeycloakClientID)
 	if v.clientID == "" {
@@ -137,7 +147,7 @@ func (h *CredentialsHandler) Get(w http.ResponseWriter, r *http.Request) {
 // password is encrypted at rest, the endpoint is promoted to `private`, and any
 // cached bearer token is invalidated (so a rotation forces a fresh login).
 func (h *CredentialsHandler) Set(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	endpointID := r.PathValue("id")
@@ -154,9 +164,13 @@ func (h *CredentialsHandler) Set(w http.ResponseWriter, r *http.Request) {
 	if err := decodeBody(w, r, &in); err != nil {
 		return
 	}
-	v, code, ok := normalizeCredentialInput(in)
+	v, code, ok := normalizeCredentialInput(h.guard, in)
 	if !ok {
 		writeError(w, http.StatusBadRequest, code)
+		return
+	}
+	if err := h.guard.ValidateURLResolving(r.Context(), v.issuer); err != nil {
+		writeError(w, http.StatusBadRequest, "issuer_target_not_allowed")
 		return
 	}
 
@@ -218,7 +232,7 @@ func (h *CredentialsHandler) Set(w http.ResponseWriter, r *http.Request) {
 
 // Delete removes an endpoint's credentials and reverts it to a public endpoint.
 func (h *CredentialsHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	endpointID := r.PathValue("id")

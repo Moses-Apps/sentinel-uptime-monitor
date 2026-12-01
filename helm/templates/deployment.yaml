@@ -1,4 +1,7 @@
 {{- range .Values.services }}
+{{- if hasKey (.env | default dict) "MOSES_MAX_BODY_BYTES" }}
+{{- fail "move MOSES_MAX_BODY_BYTES to globalEnv: one value now applies to the frontend proxy and the backend" }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -27,8 +30,19 @@ spec:
         {{- end }}
         moses-manager.eu/managed-by: moses
     spec:
+      automountServiceAccountToken: {{ $.Values.automountServiceAccountToken }}
+      securityContext:
+        {{- toYaml (mergeOverwrite (deepCopy $.Values.podSecurityContext) (.podSecurityContext | default dict)) | nindent 8 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
       containers:
         - name: {{ .name }}
+          securityContext:
+            {{- toYaml (mergeOverwrite (deepCopy $.Values.securityContext) (.securityContext | default dict)) | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
           {{- $imgSpec := dict "repository" "placeholder" "tag" "latest" "pullPolicy" "IfNotPresent" }}
           {{- if and $.Values.images (hasKey $.Values.images .name) }}
           {{- $imgSpec = index $.Values.images .name }}
@@ -49,7 +63,7 @@ spec:
                  (provisionPlatformAPISecretIntoValues / provisionAppOIDCIntoValues).
                  Each entry must be mounted as a secretRef so the Secret's keys
                  become container env vars. The singular secrets.secretName /
-                 secrets.configMapName are kept for backward compatibility. */}}
+                 secrets.configMapName are optional additional env sources. */}}
           {{- if $.Values.secrets }}
           {{- if or $.Values.secrets.secretName $.Values.secrets.secretNames $.Values.secrets.configMapName }}
           envFrom:
@@ -57,13 +71,14 @@ spec:
             - secretRef:
                 name: {{ $.Values.secrets.secretName }}
             {{- end }}
-            {{- range $.Values.secrets.secretNames }}
-            - secretRef:
-                name: {{ . }}
-            {{- end }}
             {{- if $.Values.secrets.configMapName }}
             - configMapRef:
                 name: {{ $.Values.secrets.configMapName }}
+            {{- end }}
+            {{- /* Keep the platform canonical signing-key Secret last in secretNames. */}}
+            {{- range $.Values.secrets.secretNames }}
+            - secretRef:
+                name: {{ . }}
             {{- end }}
           {{- end }}
           {{- end }}
@@ -117,8 +132,8 @@ spec:
             - name: DATABASE_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "agent-deployed-app.fullname" $ }}-postgresql
-                  key: postgresql-password
+                  name: {{ required "postgresql.auth.existingSecret is required when postgresql.enabled=true (precreate a namespace Secret)" $.Values.postgresql.auth.existingSecret | quote }}
+                  key: {{ $.Values.postgresql.auth.passwordKey | default "password" | quote }}
             - name: DATABASE_URL
               value: "postgresql://{{ $.Values.postgresql.auth.username | default "app" }}:$(DATABASE_PASSWORD)@{{ include "agent-deployed-app.fullname" $ }}-postgresql:5432/{{ $.Values.postgresql.auth.database | default "appdb" }}"
             - name: DB_HOST
@@ -134,44 +149,18 @@ spec:
             - name: DB_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "agent-deployed-app.fullname" $ }}-postgresql
-                  key: postgresql-password
+                  name: {{ required "postgresql.auth.existingSecret is required when postgresql.enabled=true (precreate a namespace Secret)" $.Values.postgresql.auth.existingSecret | quote }}
+                  key: {{ $.Values.postgresql.auth.passwordKey | default "password" | quote }}
             {{- end }}
             {{- end }}
-            {{- /* CHAT-t5d1u.28.21 (C1) / .28.22 (B1): OIDC relying-party env
-                   for the backend container. The vendored oidcauth middleware
-                   reads these. Only injected for non-frontend services (the Go
-                   backend); the frontend nginx never speaks OIDC.
-
-                   The SEVEN platform-delivered OIDC values (MOSES_OIDC_ISSUER,
-                   MOSES_OIDC_INTERNAL_ISSUER, MOSES_OIDC_CLIENT_ID,
-                   MOSES_OIDC_AUDIENCE, MOSES_OIDC_CLIENT_SECRET,
-                   MOSES_OIDC_PROTECTED_PATHS, MOSES_OIDC_PUBLIC_PATHS) are
-                   DELIBERATELY NOT rendered here. The Moses platform never
-                   sets .Values.moses.oidc.* — it delivers those vars
-                   exclusively through a Kubernetes Secret whose name it
-                   appends to secrets.secretNames[], mounted above via
-                   `envFrom` (the 28.20 B2 mechanism). A Kubernetes explicit
-                   `env` entry OVERRIDES an `envFrom` value, so emitting them
-                   here with empty .Values.moses.oidc.* placeholders would
-                   shadow the real Secret and silently disable OIDC, or — for
-                   protectedPaths / publicPaths (added to the platform Secret
-                   by ticket 28.5 / 28.21-S2) — silently ignore the per-app
-                   access.oidc path policy (the 28.22 B1 shadowing bug).
-
-                   Only the genuinely chart-only OIDC value is rendered here:
-                   the cookie HMAC key, which is NOT in the platform Secret.
-                   Standalone `helm install` without the platform leaves
-                   MOSES_OIDC_PROTECTED_PATHS / PUBLIC_PATHS unset; oidcauth
-                   then runs in pass-through mode, the correct standalone
-                   behaviour. */}}
-            {{- if and (not (has .name (list "frontend" "web" "ui"))) $.Values.moses.oidc }}
-            - name: MOSES_OIDC_COOKIE_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "agent-deployed-app.fullname" $ }}-oidc
-                  key: cookie-secret
-            {{- end }}
+            {{- /* OIDC relying-party env for the backend: NONE is rendered here.
+                   The Moses platform delivers every MOSES_OIDC_* value,
+                   including the session-cookie key MOSES_OIDC_COOKIE_SECRET,
+                   in a Secret it appends to secrets.secretNames[] (mounted via
+                   envFrom above). An explicit `env` entry would override that
+                   envFrom value, so the chart must not emit any of them.
+                   Standalone `helm install` without the platform leaves them
+                   unset; oidcauth then runs in pass-through mode. */}}
           {{- if .healthCheck }}
           startupProbe:
             httpGet:
@@ -197,6 +186,11 @@ spec:
         {{- if .sidecars }}
         {{- range .sidecars }}
         - name: {{ .name }}
+          securityContext:
+            {{- toYaml (mergeOverwrite (deepCopy $.Values.securityContext) (.securityContext | default dict)) | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
           image: "{{ .image }}"
           {{- if .ports }}
           ports:

@@ -1,4 +1,4 @@
-# Single-stage builder running npm install then the Vite/TS build,
+# Single-stage builder running npm ci then the Vite/TS build,
 # then a slim nginx runtime.
 #
 # Standard two-step build (Kaniko hardlink workaround removed
@@ -7,8 +7,19 @@
 # separate RUN layers for proper layer caching on source-only changes.
 
 # --- Builder ------------------------------------------------------------
-FROM node:24-alpine AS builder
+FROM node:26.13.1-alpine3.24 AS builder
 WORKDIR /app
+
+# Manifests first: the npm-install layer is invalidated only when
+# package*.json changes, so source-only edits reuse the cached deps.
+COPY package*.json ./
+
+# CHAT-s6qf3: optional Moses in-cluster package cache (Nexus). Empty = upstream default.
+ARG NPM_REGISTRY=""
+
+# Install deps (registry-aware) in its own layer.
+RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi \
+    && npm ci
 
 COPY . .
 
@@ -17,13 +28,6 @@ ARG VITE_MOSES_CHART_ID=""
 ARG VITE_MOSES_DEPLOYMENT_ID=""
 ARG VITE_MOSES_API_BASE=""
 
-# CHAT-s6qf3: optional Moses in-cluster package cache (Nexus). Empty = upstream default.
-ARG NPM_REGISTRY=""
-
-# Install deps (registry-aware) in its own layer.
-RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi \
-    && npm install
-
 # Build with BLF-B vars in scope.
 RUN VITE_MOSES_CHART_ID="$VITE_MOSES_CHART_ID" \
     VITE_MOSES_DEPLOYMENT_ID="$VITE_MOSES_DEPLOYMENT_ID" \
@@ -31,7 +35,7 @@ RUN VITE_MOSES_CHART_ID="$VITE_MOSES_CHART_ID" \
     sh -c 'npx tsc -p tsconfig.build.json && npx vite build'
 
 # --- Runtime ------------------------------------------------------------
-FROM nginx:1.28-alpine
+FROM nginx:1.30.8-alpine3.24
 
 # CHAT-pbup: nginx config is rendered at container start by entrypoint.sh
 # from MOSES_EMBEDDING_FRAMING + MOSES_EMBEDDING_ALLOWED_ANCESTORS so a
@@ -48,13 +52,16 @@ COPY --from=builder /app/dist /usr/share/nginx/html
 
 # Copy entrypoint script
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+RUN chmod +x /entrypoint.sh \
+    && test "$(id -u nginx)" = 101 && test "$(id -g nginx)" = 101
 
 # BACKEND_SERVICE_HOST / BACKEND_SERVICE_PORT are injected per-deploy by the
 # Helm chart. entrypoint.sh has shell-default fallbacks so standalone runs work.
 # We deliberately do NOT set ENV defaults here because they would pollute
 # non-K8s environments with Moses-specific DNS names that don't resolve outside
 # the cluster.
+
+USER 101:101
 
 EXPOSE 8080
 

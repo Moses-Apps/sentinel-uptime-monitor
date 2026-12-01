@@ -70,6 +70,15 @@ const (
 	EnvProtectedPaths = "MOSES_OIDC_PROTECTED_PATHS"
 	EnvPublicPaths    = "MOSES_OIDC_PUBLIC_PATHS"
 
+	// EnvCookieNamespace, when set by the platform, pins the session/state
+	// cookie NAMES to a stable per-(chart,track) token instead of the default
+	// sha256(ClientID). The platform mints a fresh ClientID for every dev-track
+	// redeploy, so the default made the cookie name churn each deploy; since app
+	// cookies are Path=/ on the shared browser origin and never evicted, they
+	// accumulated until the Cookie header overflowed the edge. Empty means the
+	// legacy sha256(ClientID) fallback. (Ported from the fullstack-oidc template.)
+	EnvCookieNamespace = "MOSES_OIDC_COOKIE_NAMESPACE"
+
 	// EnvBasePath is the deploy sub-path (e.g. /apps/<tenant>/<slug>).
 	// Callback/logout routes and the session cookie Path are derived
 	// from it. Shared with the rest of the template (MOSES_BASE_PATH).
@@ -144,6 +153,10 @@ type Config struct {
 	// server-to-server JWKS fetch and the token-endpoint code
 	// exchange. Falls back to Issuer when unset.
 	InternalIssuer string
+
+	// CookieNamespace, when non-empty, is the stable token the session/state
+	// cookie NAMES are derived from (see EnvCookieNamespace).
+	CookieNamespace string
 
 	ClientID     string
 	ClientSecret string
@@ -224,10 +237,14 @@ type Config struct {
 // under its own /apps/<tenant>/<slug>/ subpath but all setting Path=/) do not
 // collide. Empty client id -> no suffix (standalone/dev).
 func (c Config) cookieSuffix() string {
-	if c.ClientID == "" {
+	src := c.CookieNamespace
+	if src == "" {
+		src = c.ClientID
+	}
+	if src == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(c.ClientID))
+	sum := sha256.Sum256([]byte(src))
 	return hex.EncodeToString(sum[:4]) // 8 hex chars
 }
 
@@ -254,12 +271,13 @@ func (c Config) stateCookieName() string {
 // 500 every request; it degrades visibly.
 func ConfigFromEnv() Config {
 	cfg := Config{
-		Issuer:         strings.TrimRight(strings.TrimSpace(os.Getenv(EnvIssuer)), "/"),
-		InternalIssuer: strings.TrimRight(strings.TrimSpace(os.Getenv(EnvInternalIssuer)), "/"),
-		ClientID:       strings.TrimSpace(os.Getenv(EnvClientID)),
-		ClientSecret:   strings.TrimSpace(os.Getenv(EnvClientSecret)),
-		Audience:       strings.TrimSpace(os.Getenv(EnvAudience)),
-		BasePath:       strings.TrimRight(strings.TrimSpace(os.Getenv(EnvBasePath)), "/"),
+		Issuer:            strings.TrimRight(strings.TrimSpace(os.Getenv(EnvIssuer)), "/"),
+		InternalIssuer:    strings.TrimRight(strings.TrimSpace(os.Getenv(EnvInternalIssuer)), "/"),
+		ClientID:          strings.TrimSpace(os.Getenv(EnvClientID)),
+		ClientSecret:      strings.TrimSpace(os.Getenv(EnvClientSecret)),
+		Audience:          strings.TrimSpace(os.Getenv(EnvAudience)),
+		CookieNamespace:   strings.TrimSpace(os.Getenv(EnvCookieNamespace)),
+		BasePath:          strings.TrimRight(strings.TrimSpace(os.Getenv(EnvBasePath)), "/"),
 		ProtectedPaths:    splitPaths(os.Getenv(EnvProtectedPaths)),
 		PublicPaths:       splitPaths(os.Getenv(EnvPublicPaths)),
 		SpecPath:          "/api/openapi.json",

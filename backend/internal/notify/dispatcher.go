@@ -5,11 +5,15 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"time"
+
+	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 )
 
 // DBDispatcher is the production Dispatcher. On each transition it loads the
@@ -20,6 +24,7 @@ import (
 type DBDispatcher struct {
 	db      *sql.DB
 	client  *http.Client
+	guard   *ssrf.Guard
 	actions *ActionDispatcher
 }
 
@@ -27,9 +32,20 @@ type DBDispatcher struct {
 // webhook / email-provider delivery, plus the Lane D action dispatcher that
 // fires admin-approved platform actions on the same transitions.
 func NewDBDispatcher(db *sql.DB) *DBDispatcher {
+	return NewDBDispatcherWithGuard(db, nil)
+}
+
+// NewDBDispatcherWithGuard is NewDBDispatcher with an explicit outbound policy.
+func NewDBDispatcherWithGuard(db *sql.DB, g *ssrf.Guard) *DBDispatcher {
+	if g == nil {
+		g = ssrf.NewFromEnv()
+	}
+	client := g.Client()
+	client.Timeout = 10 * time.Second
 	return &DBDispatcher{
 		db:      db,
-		client:  &http.Client{Timeout: 10 * time.Second},
+		client:  client,
+		guard:   g,
 		actions: NewActionDispatcher(db),
 	}
 }
@@ -239,28 +255,57 @@ func (d *DBDispatcher) deliver(ctx context.Context, in deliverInput) (string, st
 	}
 }
 
-// post sends a JSON POST and classifies the outcome by status code.
+// maxDeliveryBody caps how much of a webhook response is read (and discarded).
+const maxDeliveryBody = 64 << 10
+
+// post sends a JSON POST and classifies the outcome by status code. The
+// returned detail never contains the URL (webhook URLs routinely embed
+// tokens) nor any text from the remote side, because it is stored in
+// notification_deliveries and shown to users.
 func (d *DBDispatcher) post(ctx context.Context, url string, headers map[string]string, payload any) (string, string) {
+	if err := d.guard.ValidateURL(url); err != nil {
+		if errors.Is(err, ssrf.ErrBlocked) {
+			return "failed", ssrf.ErrBlocked.Error()
+		}
+		return "failed", "invalid target url"
+	}
 	buf, err := json.Marshal(payload)
 	if err != nil {
 		return "failed", "marshal: " + err.Error()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(buf))
 	if err != nil {
-		return "failed", "build request: " + err.Error()
+		return "failed", "invalid target url"
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range headers {
+		if err := validOutboundHeader(k, v); err != nil {
+			return "failed", "invalid header"
+		}
 		req.Header.Set(k, v)
 	}
 	resp, err := d.client.Do(req)
 	if err != nil {
-		return "failed", "post: " + err.Error()
+		return "failed", ssrf.ClassifyError(err)
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDeliveryBody))
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return "delivered", fmt.Sprintf("POST %s → %d", url, resp.StatusCode)
+		return "delivered", fmt.Sprintf("POST → %d", resp.StatusCode)
 	}
-	return "failed", fmt.Sprintf("POST %s → %d", url, resp.StatusCode)
+	return "failed", fmt.Sprintf("POST → %d", resp.StatusCode)
+}
+
+// validOutboundHeader refuses header names/values that would change request
+// framing or smuggle a second header (defence in depth; saved targets are
+// validated too, but rows predating that validation exist).
+func validOutboundHeader(k, v string) error {
+	switch strings.ToLower(k) {
+	case "host", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer", "expect":
+		return fmt.Errorf("forbidden header")
+	}
+	if k == "" || strings.ContainsAny(k, " \t\r\n:") || strings.ContainsAny(v, "\r\n\x00") {
+		return fmt.Errorf("invalid header")
+	}
+	return nil
 }

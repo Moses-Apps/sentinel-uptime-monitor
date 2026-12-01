@@ -1,16 +1,5 @@
 {{- if .Values.postgresql }}
 {{- if .Values.postgresql.enabled }}
-apiVersion: v1
-kind: Secret
-metadata:
-  name: {{ include "agent-deployed-app.fullname" . }}-postgresql
-  labels:
-    {{- include "agent-deployed-app.labels" . | nindent 4 }}
-    app.kubernetes.io/component: postgresql
-type: Opaque
-data:
-  postgresql-password: {{ .Values.postgresql.auth.password | b64enc | quote }}
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -30,8 +19,13 @@ spec:
         {{- include "agent-deployed-app.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: postgresql
     spec:
+      automountServiceAccountToken: {{ .Values.postgresql.automountServiceAccountToken }}
+      securityContext:
+        {{- toYaml .Values.postgresql.podSecurityContext | nindent 8 }}
       containers:
         - name: postgresql
+          securityContext:
+            {{- toYaml .Values.postgresql.securityContext | nindent 12 }}
           image: "{{ .Values.postgresql.image.repository | default "postgres" }}:{{ .Values.postgresql.image.tag | default "17-alpine" }}"
           ports:
             - containerPort: 5432
@@ -41,8 +35,8 @@ spec:
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "agent-deployed-app.fullname" . }}-postgresql
-                  key: postgresql-password
+                  name: {{ required "postgresql.auth.existingSecret is required when postgresql.enabled=true (precreate a namespace Secret)" .Values.postgresql.auth.existingSecret | quote }}
+                  key: {{ .Values.postgresql.auth.passwordKey | default "password" | quote }}
             - name: POSTGRES_DB
               value: {{ .Values.postgresql.auth.database | default "appdb" | quote }}
             - name: PGDATA
@@ -80,9 +74,17 @@ spec:
           resources:
             {{- toYaml .Values.postgresql.resources | nindent 12 }}
           volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: postgres-run
+              mountPath: /var/run/postgresql
             - name: data
               mountPath: /var/lib/postgresql/data
       volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: postgres-run
+          emptyDir: {}
         - name: data
           emptyDir: {}
 ---

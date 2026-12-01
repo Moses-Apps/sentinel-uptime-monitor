@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/moses-platform/fullstack-oidc/internal/config"
+	"github.com/moses-platform/fullstack-oidc/internal/ssrf"
 )
 
 // CheckRunner triggers an immediate probe of a single endpoint and records the
@@ -22,6 +24,9 @@ import (
 type CheckRunner interface {
 	CheckNow(ctx context.Context, endpointID string) (CheckResult, error)
 }
+
+// ErrCheckTooSoon is returned by a CheckRunner that rate-limits manual checks.
+var ErrCheckTooSoon = errors.New("manual check too soon")
 
 // CheckResult is the minimal, engine-agnostic outcome of a manual probe that
 // RunCheck echoes back to the caller. It mirrors engine.Result's exported
@@ -41,12 +46,13 @@ type CheckResult struct {
 type EndpointsHandler struct {
 	db      *sql.DB
 	checker CheckRunner // nil ⇒ manual "check now" route is disabled (503)
+	guard   *ssrf.Guard // outbound target policy applied on save
 }
 
 // NewEndpointsHandler builds an EndpointsHandler. checker backs the manual
 // "check now" route; pass nil to disable it (e.g. in tests).
 func NewEndpointsHandler(db *sql.DB, checker CheckRunner) *EndpointsHandler {
-	return &EndpointsHandler{db: db, checker: checker}
+	return &EndpointsHandler{db: db, checker: checker, guard: ssrf.NewFromEnv()}
 }
 
 // Endpoint is the wire shape of a monitored endpoint.
@@ -65,6 +71,15 @@ type Endpoint struct {
 	IsEnabled           bool              `json:"is_enabled"`
 	CreatedAt           time.Time         `json:"created_at"`
 	UpdatedAt           time.Time         `json:"updated_at"`
+}
+
+// MarshalJSON hides request-header VALUES (API keys, bearer tokens): only the
+// names are returned. See secrets.go.
+func (e Endpoint) MarshalJSON() ([]byte, error) {
+	type plain Endpoint
+	p := plain(e)
+	p.RequestHeaders = maskHeaders(e.RequestHeaders)
+	return json.Marshal(p)
 }
 
 // Check is the wire shape of a single probe result (a `checks` row).
@@ -93,7 +108,7 @@ type endpointInput struct {
 const (
 	defaultIntervalSeconds = 60
 	defaultTimeoutSeconds  = 10
-	minIntervalSeconds     = 5
+	minIntervalSeconds     = 30 // matches the scheduler floor (engine.minInterval)
 	maxIntervalSeconds     = 86400
 	minTimeoutSeconds      = 1
 	maxTimeoutSeconds      = 120
@@ -172,7 +187,7 @@ func (h *EndpointsHandler) List(w http.ResponseWriter, r *http.Request) {
 
 // Create inserts a new PUBLIC endpoint under a profile owned by the caller.
 func (h *EndpointsHandler) Create(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	profileID := r.PathValue("id")
@@ -184,9 +199,22 @@ func (h *EndpointsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if err := decodeBody(w, r, &in); err != nil {
 		return
 	}
-	v, code, ok := normalizeEndpointInput(in)
+	v, code, ok := normalizeEndpointInput(h.guard, in)
 	if !ok {
 		writeError(w, http.StatusBadRequest, code)
+		return
+	}
+	if err := h.guard.ValidateURLResolving(r.Context(), v.url); err != nil {
+		writeError(w, http.StatusBadRequest, "url_target_not_allowed")
+		return
+	}
+	var count int
+	if err := h.db.QueryRowContext(r.Context(), endpointCountQuery, config.SelfTenantID()).Scan(&count); err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed")
+		return
+	}
+	if count >= maxEndpoints() {
+		writeError(w, http.StatusConflict, "endpoint_limit_reached")
 		return
 	}
 
@@ -226,11 +254,12 @@ func (h *EndpointsHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 // Update mutates an endpoint owned (via its profile) by the caller.
 func (h *EndpointsHandler) Update(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	id := r.PathValue("id")
-	if _, err := h.fetchOwned(r, id); errors.Is(err, sql.ErrNoRows) {
+	existing, err := h.fetchOwned(r, id)
+	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	} else if err != nil {
@@ -241,9 +270,16 @@ func (h *EndpointsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if err := decodeBody(w, r, &in); err != nil {
 		return
 	}
-	v, code, ok := normalizeEndpointInput(in)
+	// The API never returns stored header values; a masked value in the
+	// submitted map means "keep the stored one".
+	in.RequestHeaders = mergeHeaders(in.RequestHeaders, existing.RequestHeaders)
+	v, code, ok := normalizeEndpointInput(h.guard, in)
 	if !ok {
 		writeError(w, http.StatusBadRequest, code)
+		return
+	}
+	if err := h.guard.ValidateURLResolving(r.Context(), v.url); err != nil {
+		writeError(w, http.StatusBadRequest, "url_target_not_allowed")
 		return
 	}
 
@@ -270,7 +306,7 @@ func (h *EndpointsHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 // Delete removes an endpoint (cascading to its checks + outages).
 func (h *EndpointsHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	res, err := h.db.ExecContext(r.Context(),
@@ -367,7 +403,7 @@ func (h *EndpointsHandler) Checks(w http.ResponseWriter, r *http.Request) {
 // state), and returns the freshly recorded check. The frontend "check now"
 // button POSTs here. It NEVER 404s for an existing endpoint.
 func (h *EndpointsHandler) RunCheck(w http.ResponseWriter, r *http.Request) {
-	if !owner(w, r) {
+	if !requireWriter(w, r) {
 		return
 	}
 	id := r.PathValue("id")
@@ -386,6 +422,11 @@ func (h *EndpointsHandler) RunCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.checker.CheckNow(r.Context(), id); err != nil {
+		if errors.Is(err, ErrCheckTooSoon) {
+			w.Header().Set("Retry-After", "10")
+			writeError(w, http.StatusTooManyRequests, "check_too_soon")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "check_failed")
 		return
 	}
@@ -408,6 +449,19 @@ func (h *EndpointsHandler) RunCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, c)
 }
+
+// maxEndpoints is the per-deployment cap on monitors (SENTINEL_MAX_ENDPOINTS,
+// default 100): with the 30 s interval floor it bounds the outbound request
+// rate of the whole app.
+func maxEndpoints() int {
+	if n, err := strconv.Atoi(os.Getenv("SENTINEL_MAX_ENDPOINTS")); err == nil && n > 0 {
+		return n
+	}
+	return 100
+}
+
+// endpointCountQuery counts a tenant's monitors for the per-tenant cap.
+const endpointCountQuery = `SELECT count(*) FROM endpoints e JOIN profiles p ON p.id = e.profile_id WHERE p.tenant_id = $1`
 
 // profileInTenant reports whether the given profile exists in the shared
 // tenant space.
@@ -446,7 +500,7 @@ type normalizedEndpoint struct {
 
 // normalizeEndpointInput validates and defaults an endpointInput. On failure
 // it returns the error code and ok=false.
-func normalizeEndpointInput(in endpointInput) (normalizedEndpoint, string, bool) {
+func normalizeEndpointInput(g *ssrf.Guard, in endpointInput) (normalizedEndpoint, string, bool) {
 	var v normalizedEndpoint
 
 	v.name = strings.TrimSpace(in.Name)
@@ -457,7 +511,10 @@ func normalizeEndpointInput(in endpointInput) (normalizedEndpoint, string, bool)
 	if v.url == "" {
 		return v, "url_required", false
 	}
-	if !strings.HasPrefix(v.url, "http://") && !strings.HasPrefix(v.url, "https://") {
+	if err := g.ValidateURL(v.url); err != nil {
+		if errors.Is(err, ssrf.ErrBlocked) {
+			return v, "url_target_not_allowed", false
+		}
 		return v, "url_must_be_http", false
 	}
 
@@ -508,6 +565,9 @@ func normalizeEndpointInput(in endpointInput) (normalizedEndpoint, string, bool)
 	headers := in.RequestHeaders
 	if headers == nil {
 		headers = map[string]string{}
+	}
+	if !validHeaders(headers) {
+		return v, "invalid_headers", false
 	}
 	hj, err := json.Marshal(headers)
 	if err != nil {
